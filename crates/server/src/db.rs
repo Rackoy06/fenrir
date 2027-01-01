@@ -122,6 +122,33 @@ CREATE TABLE settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 ALTER TABLE libraries ADD COLUMN media TEXT NOT NULL DEFAULT 'other';
 UPDATE libraries SET media = kind WHERE kind != 'custom';
 "#,
+    r#"
+CREATE TABLE item_meta (
+    item_id INTEGER PRIMARY KEY REFERENCES items ON DELETE CASCADE,
+    tmdb_id INTEGER,
+    title TEXT,
+    year INTEGER,
+    overview TEXT,
+    poster TEXT,
+    season INTEGER,
+    episode INTEGER,
+    rating REAL,
+    cast_json TEXT
+);
+CREATE TABLE show_meta (
+    library_id INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    series TEXT NOT NULL,
+    tmdb_id INTEGER,
+    title TEXT,
+    year INTEGER,
+    overview TEXT,
+    poster TEXT,
+    rating REAL,
+    cast_json TEXT,
+    PRIMARY KEY (library_id, series)
+);
+CREATE TABLE secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

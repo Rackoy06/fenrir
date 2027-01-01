@@ -173,6 +173,50 @@ impl Api {
         self.change(Method::DELETE, path, None::<&()>).await
     }
 
+    pub fn artwork(&self, name: &str) -> String {
+        format!("{}/api/artwork/{name}", self.server.trim_end_matches('/'))
+    }
+
+    pub async fn details(&self, target: &Target) -> Result<Details, String> {
+        let path = format!("/api/details?{}", query(target));
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn edit_details(&self, target: &Target, edit: &DetailsEdit) -> Result<(), String> {
+        let path = format!("/api/details?{}", query(target));
+        self.change(Method::PUT, path, Some(edit)).await
+    }
+
+    pub async fn refresh_details(&self, target: &Target) -> Result<(), String> {
+        let path = format!("/api/details/refresh?{}", query(target));
+        self.change(Method::POST, path, None::<&()>).await
+    }
+
+    pub async fn matches(&self, target: &Target, search: &str) -> Result<Vec<Match>, String> {
+        let path = format!(
+            "/api/details/matches?{}&query={}",
+            query(target),
+            encode(search)
+        );
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn choose_match(&self, target: &Target, id: i64) -> Result<(), String> {
+        let path = format!("/api/details/match?{}", query(target));
+        self.change(Method::POST, path, Some(&MatchChoice { id }))
+            .await
+    }
+
+    pub async fn key_status(&self) -> Result<KeyStatus, String> {
+        self.json(Method::GET, "/api/metadata/key", None::<&()>)
+            .await
+    }
+
+    pub async fn save_key(&self, key: String) -> Result<(), String> {
+        let path = "/api/metadata/key".into();
+        self.change(Method::PUT, path, Some(&OwnKey { key })).await
+    }
+
     pub async fn save_progress(&self, item: i64, progress: &Progress) -> Result<(), String> {
         self.send(
             Method::PUT,
@@ -181,6 +225,17 @@ impl Api {
         )
         .await
         .map(drop)
+    }
+}
+
+fn query(target: &Target) -> String {
+    match (target.item, target.library, &target.series) {
+        (Some(item), _, _) => format!("item={item}"),
+        (None, library, series) => format!(
+            "library={}&series={}",
+            library.unwrap_or_default(),
+            encode(series.as_deref().unwrap_or_default())
+        ),
     }
 }
 

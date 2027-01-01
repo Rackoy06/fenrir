@@ -107,6 +107,88 @@ pub struct Item {
     pub unwatched: i64,
     pub position_ms: i64,
     pub watched: bool,
+    /// Artwork name, served from `/api/artwork/{name}`.
+    #[serde(default)]
+    pub poster: Option<String>,
+    #[serde(default)]
+    pub year: Option<i64>,
+    #[serde(default)]
+    pub season: Option<i64>,
+    #[serde(default)]
+    pub episode: Option<i64>,
+}
+
+/// One film or episode (`item`), or a whole show (`library` and `series`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Target {
+    pub item: Option<i64>,
+    pub library: Option<i64>,
+    pub series: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Details {
+    /// `movie`, `show`, `episode` or `other`.
+    pub kind: String,
+    pub title: String,
+    pub year: Option<i64>,
+    pub overview: String,
+    pub poster: Option<String>,
+    /// File name without its extension; absent for a show.
+    pub file: Option<String>,
+    /// Whether it has been matched with TMDB.
+    pub matched: bool,
+    /// A sensible search for "Change match".
+    pub query: String,
+    /// Out of ten.
+    pub rating: Option<f64>,
+    /// An episode lists its show's cast.
+    pub cast: Vec<Person>,
+    /// This user's place in it; zero for a show.
+    pub position_ms: i64,
+    pub watched: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub name: String,
+    /// The character played.
+    pub role: String,
+    pub photo: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DetailsEdit {
+    pub title: String,
+    pub year: Option<i64>,
+    pub overview: String,
+}
+
+/// A search result offered as a match.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Match {
+    pub id: i64,
+    pub title: String,
+    pub year: Option<i64>,
+    pub overview: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatchChoice {
+    pub id: i64,
+}
+
+/// Which TMDB keys the server has. The keys themselves are never sent.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct KeyStatus {
+    pub built_in: bool,
+    pub own: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OwnKey {
+    /// Empty removes it.
+    pub key: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

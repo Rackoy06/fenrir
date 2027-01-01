@@ -32,6 +32,15 @@ runs the server as that user. That user needs read access to the media. The
 mount is read-only, so Fenrir cannot change it.
 Bridge networking is used; local discovery (not built yet) may need host mode.
 
+## Posters and descriptions
+Published images include a TMDB key, so nothing needs setting up. To use your
+own free key, paste it into **Settings**, or set `FENRIR_TMDB_KEY`. The server
+needs to reach `api.themoviedb.org` and `image.tmdb.org`; only file and folder
+names are sent, as search terms. Posters are kept in `/config/artwork`.
+
+When building yourself, pass a key with
+`docker build --secret id=tmdb_key,env=TMDB_API_KEY -f deploy/Dockerfile .`
+
 ## Server from source
 `cargo run --release -p fenrir-server` (listens on 127.0.0.1:8940).
 Settings: `FENRIR_DATA`, `FENRIR_BIND`, `FENRIR_WEB_DIR`.

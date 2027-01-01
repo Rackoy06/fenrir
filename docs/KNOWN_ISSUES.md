@@ -13,7 +13,16 @@
   it goes. It uses disk space up to about the size of the film, in
   `/config/transcode`, until you leave the player.
 - Native playback engines (libmpv, Media3, AVPlayer) not started.
-- No metadata, artwork or filesystem-triggered scans.
+- No filesystem-triggered scans.
+- Anime is matched on TMDB like other TV, which is often wrong about its seasons
+  and numbering. Shoko is not built. Episodes need `S01E02` or `1x02` in the name.
+- The first automatic match can be wrong; use **Change match** on its page.
+- Refresh and Change match on a show replace edits made to its episodes.
+- Renaming a show's folder loses its match and edits.
+- Metadata is in English only. It is not re-fetched on a schedule, so ratings
+  are as they were when fetched.
+- Posters are served without sign-in (their names are TMDB's public ones).
+- The TMDB key inside a published image can be extracted by anyone who has it.
 - UI shows only the first 500 items; no virtualised grid.
 - Browsers keep the session token in local storage (30 days), so script injected
   into the page could read it. The desktop client does not remember sign-in.

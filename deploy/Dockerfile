@@ -6,7 +6,9 @@ RUN rustup target add wasm32-unknown-unknown && cargo install wasm-bindgen-cli -
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
-RUN cargo build --release --locked -p fenrir-server
+# The key for posters and descriptions is a build secret, not part of the source.
+RUN --mount=type=secret,id=tmdb_key \
+    FENRIR_TMDB_KEY="$(cat /run/secrets/tmdb_key 2>/dev/null)" cargo build --release --locked -p fenrir-server
 RUN cargo build --release --locked -p fenrir-ui --features web --target wasm32-unknown-unknown
 RUN wasm-bindgen --target web --no-typescript --out-dir /web --out-name fenrir target/wasm32-unknown-unknown/release/fenrir.wasm
 RUN cp -r crates/ui/web/. /web/ && mkdir /config
@@ -14,7 +16,7 @@ RUN cp -r crates/ui/web/. /web/ && mkdir /config
 FROM debian:trixie-slim
 LABEL org.opencontainers.image.source=https://github.com/Rackoy06/fenrir
 # FFmpeg converts sound the viewer's device cannot play.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/fenrir-server /usr/local/bin/
 COPY --from=build /web /usr/share/fenrir/web
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/fenrir-entrypoint

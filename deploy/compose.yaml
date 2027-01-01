@@ -10,6 +10,12 @@ services:
       TZ: ${TZ:-Europe/London}
       PUID: ${PUID:-568}
       PGID: ${PGID:-568}
+      # Only for testing against a stand-in for TMDB; normally all empty.
+      FENRIR_TMDB_URL: ${FENRIR_TMDB_URL:-}
+      FENRIR_TMDB_IMAGES: ${FENRIR_TMDB_IMAGES:-}
+      FENRIR_TMDB_KEY: ${FENRIR_TMDB_KEY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./configs/fenrir:/config
       - ${MEDIA_PATH:?set MEDIA_PATH}:/media:ro

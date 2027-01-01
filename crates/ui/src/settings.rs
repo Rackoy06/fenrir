@@ -164,6 +164,71 @@ pub fn Settings(
                     on_close: move |_| browsing.set(false),
                 }
             }
+            Metadata { api: api(), on_change }
+        }
+    }
+}
+
+/// Where posters and descriptions come from, and the optional key of one's own.
+#[component]
+fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
+    let api = use_signal(|| api);
+    let mut status = use_resource(move || async move { api().key_status().await });
+    let mut typed = use_signal(String::new);
+    let mut notice = use_signal(String::new);
+    let save = move |key: String| async move {
+        match api().save_key(key).await {
+            Ok(()) => {
+                typed.set(String::new());
+                notice.set("Saved".into());
+            }
+            Err(e) => notice.set(format!("Not saved: {e}")),
+        }
+        status.restart();
+        on_change.call(());
+    };
+    // The logo is served with the web files.
+    let logo = format!("{}/tmdb.svg", api().server.trim_end_matches('/'));
+
+    rsx! {
+        h3 { "Posters and descriptions" }
+        div { class: "settings-form",
+            if let Some(Ok(status)) = status() {
+                p {
+                    if status.own {
+                        "Using your own TMDB key."
+                    } else if status.built_in {
+                        "Fetched automatically. Nothing to set up."
+                    } else {
+                        "Add a free TMDB API key to get posters and descriptions."
+                    }
+                }
+                div { class: "row",
+                    input {
+                        class: "grow",
+                        r#type: "password",
+                        autocomplete: "off",
+                        "aria-label": "Your own TMDB key",
+                        placeholder: "Your own TMDB key (optional)",
+                        value: "{typed}",
+                        oninput: move |e| typed.set(e.value()),
+                        // Saves on Enter or on leaving the field.
+                        onchange: move |_| async move {
+                            if !typed().trim().is_empty() {
+                                save(typed()).await;
+                            }
+                        },
+                    }
+                    if status.own {
+                        button { onclick: move |_| save(String::new()), "Remove my key" }
+                    }
+                }
+            }
+            p { class: "notice", role: "status", "{notice}" }
+            p { class: "attribution",
+                img { src: "{logo}", alt: "The Movie Database (TMDB)" }
+                small { "This product uses the TMDB API but is not endorsed or certified by TMDB." }
+            }
         }
     }
 }

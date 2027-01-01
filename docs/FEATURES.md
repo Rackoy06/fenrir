@@ -14,6 +14,10 @@ in its target setting. Anything not listed is not started.
 | Choose library folders by browsing the server, or paste a path | Verified (API and end-to-end tests) |
 | One tile per show in TV and anime libraries, opening to its episodes (no season level) | Verified (API and end-to-end tests) |
 | Audio conversion to AAC and MKV repackaging (HLS) | Verified with an AC3 test film in Chrome-family browsers; not on Apple devices |
+| Posters, titles, descriptions, ratings and cast from TMDB (films, shows, episodes) | Verified against a stand-in TMDB; not yet with a real library |
+| Media page with Play/Resume, mark watched, edit, refresh and change match | Verified (end-to-end; change match by API test) |
+| Watched tick and unwatched-episode count on posters, quick play button | Verified (end-to-end) |
+| Own TMDB key in Settings | Verified (API tests) |
 | Sort by title or date added, unwatched-only filter | Verified (API and end-to-end tests) |
 | Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |

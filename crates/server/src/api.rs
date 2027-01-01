@@ -1,6 +1,6 @@
 //! HTTP routes. Every handler that exposes media checks the caller's library access.
 
-use crate::{auth, play, scan};
+use crate::{auth, metadata, play, scan, tmdb};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
@@ -38,6 +38,11 @@ pub struct App {
     conversions: Mutex<HashMap<String, play::Conversion>>,
     /// Where converted files are written.
     transcode_dir: PathBuf,
+    /// One library's metadata is fetched at a time.
+    pub(crate) fetching: tokio::sync::Mutex<()>,
+    pub(crate) tmdb: tmdb::Config,
+    /// Posters, once fetched.
+    pub(crate) artwork_dir: PathBuf,
     /// Compared against when a username does not exist, to level response times.
     dummy_hash: String,
 }
@@ -45,7 +50,12 @@ pub struct App {
 pub type Shared = Arc<App>;
 
 impl App {
-    pub fn new(db: Connection, transcode_dir: PathBuf) -> Shared {
+    pub fn new(
+        db: Connection,
+        transcode_dir: PathBuf,
+        artwork_dir: PathBuf,
+        tmdb: tmdb::Config,
+    ) -> Shared {
         // Left over from a previous run.
         let _ = std::fs::remove_dir_all(&transcode_dir);
         Arc::new(App {
@@ -56,6 +66,9 @@ impl App {
             busy: Default::default(),
             conversions: Default::default(),
             transcode_dir,
+            fetching: Default::default(),
+            tmdb,
+            artwork_dir,
             hashing: Arc::new(tokio::sync::Semaphore::new(2)),
             dummy_hash: auth::hash_password(&auth::random_hex::<16>()).expect("hashing works"),
         })
@@ -76,17 +89,25 @@ impl App {
         self.conversions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn busy(&self) -> MutexGuard<'_, Vec<i64>> {
+    pub(crate) fn busy(&self) -> MutexGuard<'_, Vec<i64>> {
         self.busy.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn db(&self) -> MutexGuard<'_, Connection> {
+    /// Takes one busy mark off a library.
+    pub(crate) fn finished(&self, library: i64) {
+        let mut busy = self.busy();
+        if let Some(at) = busy.iter().position(|id| *id == library) {
+            busy.swap_remove(at);
+        }
+    }
+
+    pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
         // A panic mid-query leaves SQLite consistent (transactions roll back).
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-pub struct Failure(StatusCode, &'static str);
+pub struct Failure(pub(crate) StatusCode, pub(crate) &'static str);
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -101,9 +122,9 @@ impl From<rusqlite::Error> for Failure {
     }
 }
 
-type Reply<T> = Result<T, Failure>;
+pub(crate) type Reply<T> = Result<T, Failure>;
 
-const NOT_FOUND: Failure = Failure(StatusCode::NOT_FOUND, "not found");
+pub(crate) const NOT_FOUND: Failure = Failure(StatusCode::NOT_FOUND, "not found");
 
 fn now() -> i64 {
     SystemTime::now()
@@ -112,7 +133,7 @@ fn now() -> i64 {
 }
 
 pub struct User {
-    id: i64,
+    pub(crate) id: i64,
     is_admin: bool,
     session: String,
 }
@@ -151,7 +172,7 @@ fn user_for(db: &Connection, session: &str) -> rusqlite::Result<Option<User>> {
     .optional()
 }
 
-struct Admin;
+pub(crate) struct Admin;
 
 impl FromRequestParts<Shared> for Admin {
     type Rejection = Failure;
@@ -170,7 +191,7 @@ impl FromRequestParts<Shared> for Admin {
 const VISIBLE: &str = "(EXISTS (SELECT 1 FROM users WHERE id = ?1 AND is_admin)
     OR i.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1))";
 
-fn require_item(db: &Connection, user: &User, item_id: i64) -> Reply<()> {
+pub(crate) fn require_item(db: &Connection, user: &User, item_id: i64) -> Reply<()> {
     let found: bool = db.query_row(
         &format!("SELECT EXISTS (SELECT 1 FROM items i WHERE i.id = ?2 AND {VISIBLE})"),
         params![user.id, item_id],
@@ -209,6 +230,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/items/{id}/play", post(start_playing))
         .route("/api/play/{id}", axum::routing::delete(stop_playing))
         .route("/api/hls/{id}/{file}", get(hls))
+        .merge(metadata::routes())
         .with_state(app);
     let router = match web_dir {
         Some(dir) => router.fallback_service(ServeDir::new(dir)),
@@ -599,6 +621,9 @@ async fn edit_library(
 ) -> Reply<StatusCode> {
     let db = app.db();
     let kind = require_library(&db, id)?;
+    let before: String = db.query_row("SELECT media FROM libraries WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })?;
     let name = library_name(&db, &body.name, id)?;
     let media = body.media.as_deref().map(media_type).transpose()?;
     if kind != "custom" && media.is_some_and(|m| m != kind) {
@@ -611,6 +636,11 @@ async fn edit_library(
         "UPDATE libraries SET name = ?2, media = COALESCE(?3, media) WHERE id = ?1",
         params![id, name, media],
     )?;
+    if media.is_some_and(|m| m != before) {
+        metadata::forget(&db, id)?;
+        drop(db);
+        metadata::fetch_in_background(&app, id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -745,10 +775,13 @@ async fn scan_library(
     UrlPath(id): UrlPath<i64>,
 ) -> Reply<Json<ScanReport>> {
     // A task of its own: closing the page must not throw the scan's work away.
-    tokio::spawn(async move { run_scan(&app, id).await })
-        .await
-        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?
-        .map(Json)
+    tokio::spawn(async move {
+        let report = run_scan(&app, id).await?;
+        metadata::fetch_in_background(&app, id);
+        Ok(Json(report))
+    })
+    .await
+    .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?
 }
 
 /// Marks a library busy for as long as it lives.
@@ -756,10 +789,7 @@ struct Busy<'a>(&'a App, i64);
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
-        let mut busy = self.0.busy();
-        if let Some(at) = busy.iter().position(|id| *id == self.1) {
-            busy.swap_remove(at);
-        }
+        self.0.finished(self.1);
     }
 }
 
@@ -846,7 +876,7 @@ async fn put_settings(
 }
 
 /// Scans every library that has a folder. One failing does not stop the rest.
-pub async fn scan_all(app: &App) {
+pub async fn scan_all(app: &Shared) {
     let ids: rusqlite::Result<Vec<i64>> = app
         .db()
         .prepare("SELECT DISTINCT library_id FROM folders ORDER BY library_id")
@@ -855,6 +885,7 @@ pub async fn scan_all(app: &App) {
         if let Err(Failure(_, why)) = run_scan(app, id).await {
             eprintln!("automatic scan of library {id}: {why}");
         }
+        metadata::fetch_library(app, id).await;
     }
 }
 
@@ -880,6 +911,8 @@ const ITEMS: &str = "FROM items i
     JOIN edition_items ei ON ei.item_id = i.id
     LEFT JOIN watched w ON w.item_id = i.id AND w.user_id = ?1
     LEFT JOIN resume r ON r.edition_id = ei.edition_id AND r.user_id = ?1
+    LEFT JOIN item_meta m ON m.item_id = i.id
+    LEFT JOIN show_meta s ON s.library_id = i.library_id AND s.series = i.series
     WHERE EXISTS (SELECT 1 FROM files f WHERE f.edition_id = ei.edition_id AND f.present)";
 
 #[derive(Deserialize)]
@@ -926,29 +959,47 @@ async fn items(
     };
     // Fixed strings only: the request never reaches the SQL. Ids grow as files
     // are discovered, so they are the order items were added.
-    let name = format!("COALESCE({SHOW}, i.title) COLLATE NOCASE");
+    const NAME: &str = "COALESCE(CASE WHEN {SHOW} IS NULL THEN m.title
+        ELSE COALESCE(s.title, {SHOW}) END, i.title)";
+    let name = format!("{} COLLATE NOCASE", NAME.replace("{SHOW}", SHOW));
+    // Episodes follow their numbers; any without one come last.
+    const EPISODE: &str = "m.season IS NULL, m.season, m.episode, i.title COLLATE NOCASE, i.id";
     let order = match query.sort.as_str() {
-        "title_desc" => format!("{name} DESC, i.title COLLATE NOCASE DESC, i.id"),
+        "title_desc" => {
+            format!("{name} DESC, m.season DESC, m.episode DESC, i.title COLLATE NOCASE DESC, i.id")
+        }
         "added" => "MIN(i.id)".to_string(),
         "added_desc" => "MAX(i.id) DESC".to_string(),
-        _ => format!("{name}, i.title COLLATE NOCASE, i.id"),
+        _ => format!("{name}, {EPISODE}"),
     };
     let total = db.query_row(
         &format!("SELECT COUNT(DISTINCT {key}) {from}"),
         params![user.id, query.library_id, query.series],
         |r| r.get(0),
     )?;
-    let (title, episodes, unwatched_count) = if grouped {
+    let (title, episodes, unwatched_count, details) = if grouped {
         (
-            format!("COALESCE({SHOW}, i.title)"),
+            format!(
+                "CASE WHEN {SHOW} IS NULL THEN COALESCE(m.title, i.title)
+                 ELSE COALESCE(s.title, {SHOW}) END"
+            ),
             format!("CASE WHEN {SHOW} IS NULL THEN 0 ELSE COUNT(DISTINCT i.id) END"),
             "COUNT(DISTINCT CASE WHEN COALESCE(w.watched, 0) = 0 THEN i.id END)".to_string(),
+            format!(
+                "CASE WHEN {SHOW} IS NULL THEN m.poster ELSE s.poster END,
+                 CASE WHEN {SHOW} IS NULL THEN m.year ELSE s.year END, NULL, NULL"
+            ),
         )
     } else {
-        ("i.title".to_string(), "0".to_string(), "0".to_string())
+        (
+            "COALESCE(m.title, i.title)".to_string(),
+            "0".to_string(),
+            "0".to_string(),
+            "m.poster, m.year, m.season, m.episode".to_string(),
+        )
     };
     let sql = format!(
-        "SELECT i.id, i.library_id, {title}, {SHOW}, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0), {episodes}, {unwatched_count}
+        "SELECT i.id, i.library_id, {title}, {SHOW}, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0), {episodes}, {unwatched_count}, {details}
          {from} GROUP BY {key} ORDER BY {order} LIMIT ?4 OFFSET ?5"
     );
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
@@ -972,6 +1023,10 @@ async fn items(
                     watched: r.get(5)?,
                     episodes: r.get(6)?,
                     unwatched: r.get(7)?,
+                    poster: r.get(8)?,
+                    year: r.get(9)?,
+                    season: r.get(10)?,
+                    episode: r.get(11)?,
                 })
             },
         )?

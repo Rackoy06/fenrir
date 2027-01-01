@@ -1287,3 +1287,11 @@ Ease of use is a priority in everything, settings especially: keep the number of
 presses to a minimum. Save changes as they are made rather than behind a Save
 button, and go straight to the thing the user asked for. Removing something that
 loses watch history still asks for confirmation.
+
+## Addendum, 2027-01-01 (owner): metadata and media pages
+
+Metadata works the Jellyfin way, at no cost to the user: TMDB with a key built
+in (an own key is optional), and Shoko for anime when built. Each film, show
+and episode can be refreshed, edited and re-matched. Opening one shows its
+description, cast and ratings. Posters carry a watched tick in the top right,
+as in Plex, and shows carry a count of unwatched episodes.

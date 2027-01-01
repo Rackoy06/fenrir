@@ -4,11 +4,13 @@
 //   MEDIA       media folder as the server sees it (first phase)
 //   CONVERT     optional folder, as the server sees it, made by convert-media.sh
 //   DESKTOP_EXE optional desktop client to test (Windows)
+//   EXPECT_BUILT_IN_KEY set when the image was built with a TMDB key
+// The first phase expects the server to be pointed at fake-tmdb.js.
 const { chromium, devices } = require("playwright-core");
 const { spawn } = require("child_process");
 const fs = require("fs"), path = require("path");
 
-const { BASE = "http://127.0.0.1:8940", PHASE = "first", MEDIA, CONVERT, DESKTOP_EXE } = process.env;
+const { BASE = "http://127.0.0.1:8940", PHASE = "first", MEDIA, CONVERT, DESKTOP_EXE, EXPECT_BUILT_IN_KEY } = process.env;
 const shots = path.join(__dirname, "screenshots");
 const credentials = { username: "admin", password: "synthetic-test-pw" };
 const ok = (name, condition) => {
@@ -33,7 +35,7 @@ async function signIn(page) {
 const tilesReady = (page) => page.locator(".tile").nth(2).waitFor();
 const openShow = async (page) => {
   await page.locator(".tile", { hasText: "Aurora Test" }).click();
-  await page.locator(".tile", { hasText: "Aurora S01E03" }).waitFor();
+  await page.locator(".tile", { hasText: "S01E03" }).waitFor();
 };
 
 async function browseAndPlay(page, label) {
@@ -48,6 +50,12 @@ async function browseAndPlay(page, label) {
   await page.keyboard.press("ArrowRight");
   await sleep(300);
   ok(`${label}: right arrow moves focus`, (await focused()) === 1);
+  // Enter opens the episode's page, where Play already has focus.
+  await page.keyboard.press("Enter");
+  const play = page.getByRole("button", { name: /^▶ (Play|Resume)$/ });
+  await play.waitFor();
+  await page.waitForFunction(() => document.activeElement?.classList.contains("play"));
+  await page.screenshot({ path: `${shots}/${label}-details.png` });
   await page.keyboard.press("Enter");
   await page.waitForFunction(() => document.getElementById("player")?.currentTime > 1, null, { timeout: 20000 });
   ok(`${label}: video plays from the server`, true);
@@ -55,22 +63,61 @@ async function browseAndPlay(page, label) {
   await page.evaluate(() => document.getElementById("player").pause());
   await sleep(500);
   await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "▶ Resume" }).waitFor();
+  await page.waitForFunction(() => document.activeElement?.classList.contains("play"));
+  ok(`${label}: its page offers to resume`, true);
+  await page.keyboard.press("Escape");
   await tilesReady(page);
   await sleep(500);
   ok(`${label}: focus returns to the same tile`, (await focused()) === 1);
   ok(`${label}: progress shown`, (await page.locator(".tile").nth(1).locator("em").count()) === 1);
 }
 
-// Plays a film with AC3 sound, then removes its library again.
-async function conversion(page) {
+// The request a signed-in page would make.
+async function call(page, method, url, data) {
   const session = await page.evaluate(() => JSON.parse(localStorage.getItem("fenrir.session")));
   const headers = { authorization: `Bearer ${session.token}` };
-  const api = (method, url, data) => page.request.fetch(`${BASE}/api${url}`, { method, headers, data });
+  return page.request.fetch(`${BASE}/api${url}`, { method, headers, data });
+}
+
+// Posters, badges, the show's description and cast, and editing an episode.
+async function metadata(page) {
+  const show = page.locator(".tile", { hasText: "Aurora Test" });
+  await show.locator("img").waitFor();
+  await page.waitForFunction(() => document.querySelector(".tile img")?.naturalWidth > 0);
+  ok("details: posters load through the server", true);
+  ok("details: a show counts what is left to watch", (await show.locator(".badge").textContent()) === "3");
+  await openShow(page);
+  await page.getByText("A made-up show for testing.").waitFor();
+  await page.getByText("★ 7.8").waitFor();
+  await page.getByText("Ann Example").waitFor();
+  ok("details: the show has a description, rating and cast", true);
+  await page.screenshot({ path: `${shots}/web-show.png` });
+
+  await page.locator(".tile", { hasText: "S01E03" }).click();
+  await page.getByText("The third episode.").waitFor();
+  await page.getByRole("button", { name: "✓ Mark watched" }).click();
+  await page.getByRole("button", { name: "Mark unwatched" }).waitFor();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Title").fill("Finale");
+  await page.getByRole("button", { name: "Save" }).click();
+  await page.getByRole("heading", { name: "S01E03 · Finale" }).waitFor();
+  ok("details: an episode can be renamed", true);
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.locator(".tile", { hasText: "Finale" }).locator(".tick").waitFor();
+  ok("details: a watched episode has a tick", true);
+  await page.getByRole("button", { name: "Back" }).click();
+  await tilesReady(page);
+}
+
+// Plays a film with AC3 sound, then removes its library again.
+async function conversion(page) {
+  const api = (method, url, data) => call(page, method, url, data);
   const library = await (await api("POST", "/libraries", { name: "Convert", path: CONVERT })).json();
   await api("POST", `/libraries/${library.id}/scan`);
   await page.reload();
   await page.getByRole("navigation").getByRole("button", { name: "Convert" }).click();
-  await page.locator(".tile", { hasText: "Surround Film" }).click();
+  await page.getByRole("button", { name: /^Play .*Surround Film/ }).click();
   await page.waitForFunction(() => document.getElementById("player")?.currentTime > 2, null, { timeout: 30000 });
   const heard = await page.evaluate(() => document.getElementById("player").webkitAudioDecodedByteCount);
   ok("convert: AC3 film plays with sound", heard > 0);
@@ -91,6 +138,11 @@ async function browser_(browser) {
     ok("restart: account and library persisted", (await page.locator(".tile").count()) === 3);
     await openShow(page);
     ok("restart: watch progress persisted", (await page.locator(".tile em").count()) === 1);
+    ok("restart: edited title persisted", (await page.locator(".tile", { hasText: "Finale" }).count()) === 1);
+    if (EXPECT_BUILT_IN_KEY) {
+      const key = await (await call(page, "GET", "/metadata/key")).json();
+      ok("restart: the image has a TMDB key built in", key.built_in === true);
+    }
     return;
   }
   await page.getByLabel("Username").waitFor();
@@ -136,6 +188,7 @@ async function browser_(browser) {
   ok("web: scan schedule saves", true);
   await page.screenshot({ path: `${shots}/web-settings.png` });
   await nav.filter({ hasText: "TV" }).click();
+  await metadata(page);
   await browseAndPlay(page, "web");
 
   await page.getByRole("button", { name: "Back" }).click();
@@ -153,7 +206,7 @@ async function browser_(browser) {
   const manifest = await (await page.request.get(`${BASE}/manifest.webmanifest`)).json();
   ok("web: installable manifest", manifest.display === "standalone");
   if (CONVERT) await conversion(page);
-  for (const icon of [...manifest.icons.map((i) => i.src), "apple-touch-icon.png"]) {
+  for (const icon of [...manifest.icons.map((i) => i.src), "apple-touch-icon.png", "tmdb.svg"]) {
     ok(`web: ${icon} served`, (await page.request.get(`${BASE}/${icon}`)).ok());
   }
 

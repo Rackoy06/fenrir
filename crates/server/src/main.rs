@@ -1,10 +1,12 @@
 mod api;
 mod auth;
 mod db;
+mod metadata;
 mod play;
 mod scan;
 #[cfg(test)]
 mod tests;
+mod tmdb;
 
 use std::path::PathBuf;
 
@@ -25,6 +27,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = api::App::new(
         db::open(&data.join("fenrir.db"))?,
         transcode.unwrap_or_else(|| data.join("transcode")),
+        data.join("artwork"),
+        tmdb::Config::from_env(),
     );
 
     let listener = tokio::net::TcpListener::bind(&bind)

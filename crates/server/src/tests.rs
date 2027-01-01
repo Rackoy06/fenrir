@@ -1,4 +1,4 @@
-use crate::{api, db};
+use crate::{api, db, tmdb};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -16,10 +16,21 @@ struct Server {
 }
 
 fn server() -> Server {
+    // No key: nothing is ever asked of TMDB.
+    server_with(tmdb::Config {
+        api: String::new(),
+        images: String::new(),
+        key: None,
+    })
+}
+
+fn server_with(tmdb: tmdb::Config) -> Server {
     let data = tempfile::tempdir().unwrap();
     let app = api::App::new(
         db::open(&data.path().join("t.db")).unwrap(),
         data.path().join("transcode"),
+        data.path().join("artwork"),
+        tmdb,
     );
     Server {
         router: api::router(app.clone(), None),
@@ -653,4 +664,200 @@ async fn unplayable_audio_is_converted() {
     s.call("DELETE", &stop, &token, Value::Null).await;
     let (status, _) = s.range(playlist, "bytes=0-").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// Stands in for TMDB, answering only with the names used below.
+async fn fake_tmdb() -> String {
+    use axum::extract::{Query, Request};
+    use axum::response::IntoResponse;
+    use std::collections::HashMap;
+
+    let handler = |Query(q): Query<HashMap<String, String>>, request: Request| async move {
+        // Images need no key.
+        let image = request.uri().path().starts_with("/w500/");
+        if !image && q.get("api_key").map(String::as_str) != Some("test-key") {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let film = |id, title: &str| {
+            json!({"id": id, "title": title, "release_date": "1999-03-30",
+                   "overview": "A film.", "poster_path": "/film.jpg", "vote_average": 8.2,
+                   "credits": {"cast": [
+                       {"name": "Keanu", "character": "Neo", "profile_path": "/neo.jpg"}]}})
+        };
+        let wanted = q.get("query").map(String::as_str);
+        let reply = match request.uri().path() {
+            "/search/movie" if wanted == Some("The Matrix") => {
+                json!({"results": [film(1, "The Matrix"), film(2, "The Matrix Reloaded")]})
+            }
+            "/movie/1" => film(1, "The Matrix"),
+            "/movie/2" => film(2, "The Matrix Reloaded"),
+            "/search/tv" if wanted == Some("Show") => {
+                json!({"results": [{"id": 7, "name": "The Show", "overview": "A show."}]})
+            }
+            "/tv/7" => json!({"id": 7, "name": "The Show", "overview": "A show.",
+                "aggregate_credits": {"cast": [
+                    {"name": "Ann", "roles": [{"character": "Hero"}]}]}}),
+            "/tv/7/season/1" => json!({"episodes": [
+                {"id": 71, "episode_number": 1, "name": "Zebra", "still_path": "/still.jpg"},
+                {"id": 72, "episode_number": 2, "name": "Aardvark"},
+            ]}),
+            "/w500/film.jpg" | "/w500/neo.jpg" => return "poster".into_response(),
+            "/configuration" => json!({}),
+            _ => json!({"results": []}),
+        };
+        axum::Json(reply).into_response()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, Router::new().fallback(handler)).await });
+    address
+}
+
+async fn with_metadata() -> Server {
+    let address = fake_tmdb().await;
+    server_with(tmdb::Config {
+        api: address.clone(),
+        images: address,
+        key: Some("test-key".into()),
+    })
+}
+
+impl Server {
+    /// A typed library that has been scanned and had its metadata fetched.
+    async fn fetched(&self, token: &str, media: &str) -> i64 {
+        let body = json!({"name": "L", "media": media, "path": self.media.path()});
+        let (_, library) = self.call("POST", "/api/libraries", token, body).await;
+        let id = library["id"].as_i64().unwrap();
+        self.scan(token, id).await;
+        for _ in 0..500 {
+            let (_, all) = self.call("GET", "/api/libraries", token, Value::Null).await;
+            if all
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|l| l["scanning"] == false)
+            {
+                return id;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("metadata never finished");
+    }
+
+    async fn details(&self, token: &str, query: &str) -> Value {
+        let url = format!("/api/details?{query}");
+        let (status, details) = self.call("GET", &url, token, Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        details
+    }
+}
+
+#[tokio::test]
+async fn films_are_matched_and_choices_survive_rescans() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("The.Matrix.1999.1080p.mkv", b"one");
+    s.write("Home Video.mkv", b"two!");
+    let library = s.fetched(&token, "movies").await;
+
+    let items = s.items(&token).await;
+    assert_eq!(items[0]["title"], "Home Video");
+    assert_eq!(items[0]["poster"], Value::Null);
+    assert_eq!(items[1]["title"], "The Matrix");
+    assert_eq!(items[1]["year"], 1999);
+    assert_eq!(items[1]["poster"], "film.jpg");
+    let (status, bytes) = s.range("/api/artwork/film.jpg", "bytes=0-").await;
+    assert_eq!((status, bytes.as_slice()), (StatusCode::OK, &b"poster"[..]));
+    // Only images the library refers to are fetched.
+    let (status, _) = s.range("/api/artwork/other.jpg", "bytes=0-").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let target = format!("item={}", items[1]["id"]);
+    let details = s.details(&token, &target).await;
+    assert_eq!(details["rating"], 8.2);
+    assert_eq!(details["cast"][0]["role"], "Neo");
+    let (status, _) = s.range("/api/artwork/neo.jpg", "bytes=0-").await;
+    assert_eq!(status, StatusCode::OK);
+    let url = format!("/api/details/matches?{target}&query=The%20Matrix");
+    let (_, found) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!(found[1]["title"], "The Matrix Reloaded");
+    let url = format!("/api/details/match?{target}");
+    let (status, _) = s.call("POST", &url, &token, json!({"id": 2})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let other = format!("item={}", items[0]["id"]);
+    let url = format!("/api/details?{other}");
+    let edit = json!({"title": "Holiday", "year": 2020, "overview": "Us."});
+    let (status, _) = s.call("PUT", &url, &token, edit).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    s.scan(&token, library).await;
+    assert_eq!(
+        s.details(&token, &target).await["title"],
+        "The Matrix Reloaded"
+    );
+    assert_eq!(s.details(&token, &other).await["title"], "Holiday");
+    // Asking for a refresh does go back to TMDB.
+    let url = format!("/api/details/refresh?{target}");
+    let (status, _) = s.call("POST", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        s.details(&token, &target).await["title"],
+        "The Matrix Reloaded"
+    );
+}
+
+#[tokio::test]
+async fn shows_and_episodes_are_named_and_ordered() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("Show/Show S01E02.mkv", b"two!");
+    s.write("Show/Show S01E01.mkv", b"one");
+    s.write("Show/Show S01E03.mkv", b"three");
+    let library = s.fetched(&token, "tv").await;
+
+    let (_, page) = s
+        .call("GET", "/api/items?group=true", &token, Value::Null)
+        .await;
+    assert_eq!(page["items"][0]["title"], "The Show");
+    assert_eq!(page["items"][0]["series"], "Show");
+    let (_, inside) = s
+        .call("GET", "/api/items?series=Show", &token, Value::Null)
+        .await;
+    let names: Vec<&str> = inside["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["title"].as_str().unwrap())
+        .collect();
+    // By number, not by name; the unlisted one keeps its file's name.
+    assert_eq!(names, ["Zebra", "Aardvark", "Show S01E03"]);
+    assert_eq!(inside["items"][2]["episode"], 3);
+
+    let show = format!("library={library}&series=Show");
+    let details = s.details(&token, &show).await;
+    assert_eq!(
+        (&details["kind"], &details["overview"]),
+        (&json!("show"), &json!("A show."))
+    );
+    assert_eq!(details["cast"][0]["role"], "Hero");
+    let episode = format!("item={}", inside["items"][0]["id"]);
+    assert_eq!(s.details(&token, &episode).await["cast"][0]["name"], "Ann");
+    let url = format!("/api/details/refresh?{show}");
+    let (status, _) = s.call("POST", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(s.items(&token).await[0]["title"], "Zebra");
+}
+
+#[tokio::test]
+async fn only_a_working_key_is_saved_and_it_is_never_returned() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    let url = "/api/metadata/key";
+    let (status, _) = s.call("PUT", url, &token, json!({"key": "wrong"})).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, _) = s.call("PUT", url, &token, json!({"key": "test-key"})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, state) = s.call("GET", url, &token, Value::Null).await;
+    assert_eq!(state, json!({"built_in": true, "own": true}));
 }

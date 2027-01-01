@@ -3,6 +3,7 @@
 
 mod api;
 mod brand;
+mod page;
 mod session;
 mod settings;
 
@@ -60,13 +61,15 @@ fn app() -> Element {
     let last_focus = use_signal(|| 0usize);
     let view = use_signal(|| View::All);
     let show = use_signal(|| None::<(i64, String)>);
+    // The film or episode whose page is open.
+    let opened = use_signal(|| None::<Item>);
 
     rsx! {
         style { {include_str!("../assets/app.css")} }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
             (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
-            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus, view, show } },
+            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus, view, show, opened } },
         }
     }
 }
@@ -142,6 +145,7 @@ fn Home(
     last_focus: Signal<usize>,
     view: Signal<View>,
     show: Signal<Show>,
+    opened: Signal<Option<Item>>,
 ) -> Element {
     let api_signal = use_signal(|| api);
     let mut sort = use_signal(|| session::load_choice("sort").unwrap_or_else(|| "title".into()));
@@ -208,6 +212,7 @@ fn Home(
     };
     let mut open = move |next: View| {
         show.set(None);
+        opened.set(None);
         last_focus.set(0);
         view.set(next);
     };
@@ -250,20 +255,48 @@ fn Home(
                                 items.restart();
                                             },
                         }
-                    } else {
-                        div { class: "row toolbar",
-                            if show().is_some() {
-                                button {
-                                    onclick: move |_| {
-                                        last_focus.set(0);
-                                        show.set(None);
-                                    },
-                                    "Back"
+                    } else if let Some(item) = opened() {
+                        div {
+                            onkeydown: move |e: KeyboardEvent| {
+                                if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
+                                    e.prevent_default();
+                                    opened.set(None);
                                 }
+                            },
+                            button { onclick: move |_| opened.set(None), "Back" }
+                            {rsx! { page::Info {
+                                key: "{item.id}",
+                                api: api_signal(),
+                                target: Target { item: Some(item.id), library: None, series: None },
+                                item: Some(item.clone()),
+                                is_admin,
+                                playing,
+                                on_change: move |_| items.restart(),
+                            } }}
+                        }
+                    } else {
+                        if let Some((library, name)) = show() {
+                            button {
+                                onclick: move |_| {
+                                    last_focus.set(0);
+                                    show.set(None);
+                                },
+                                "Back"
                             }
+                            {rsx! { page::Info {
+                                key: "{library}/{name}",
+                                api: api_signal(),
+                                target: Target { item: None, library: Some(library), series: Some(name) },
+                                item: None,
+                                is_admin,
+                                playing,
+                                on_change: move |_| items.restart(),
+                            } }}
+                        }
+                        div { class: "row toolbar",
                             h2 {
                                 match (show(), &chosen) {
-                                    (Some((_, name)), _) => name,
+                                    (Some(_), _) => "Episodes".to_string(),
                                     (None, Some(library)) => library.name.clone(),
                                     (None, None) => "Home".to_string(),
                                 }
@@ -306,7 +339,7 @@ fn Home(
                                     } else if list.is_empty() {
                                         p { "No media yet." }
                                     } else {
-                                        Grid { items: list, playing, last_focus, show }
+                                        Grid { api: api_signal(), items: list, playing, last_focus, show, opened }
                                     }
                                 }
                             }
@@ -321,10 +354,12 @@ fn Home(
 
 #[component]
 fn Grid(
+    api: Api,
     items: Vec<Item>,
     playing: Signal<Option<Item>>,
     last_focus: Signal<usize>,
     show: Signal<Show>,
+    opened: Signal<Option<Item>>,
 ) -> Element {
     let mut tiles: Tiles = use_signal(BTreeMap::new);
 
@@ -362,41 +397,66 @@ fn Grid(
     };
 
     rsx! {
-        div { class: "grid", onkeydown,
+        div { class: if show().is_some() { "grid wide" } else { "grid" }, onkeydown,
             for (index, item) in items.into_iter().enumerate() {
-                button {
-                    key: "{item.id}",
-                    class: "tile",
-                    onmounted: move |event| async move {
-                        tiles.write().insert(index, event.data());
-                        // Returning from the player restores the same tile.
-                        if index == *last_focus.peek() {
-                            let _ = event.data().set_focus(true).await;
+                div { key: "{item.id}", class: "cell",
+                    button {
+                        class: "tile",
+                        onmounted: move |event| async move {
+                            tiles.write().insert(index, event.data());
+                            // Returning to the grid restores the same tile.
+                            if index == *last_focus.peek() {
+                                let _ = event.data().set_focus(true).await;
+                            }
+                        },
+                        onfocus: move |_| last_focus.set(index),
+                        onclick: {
+                            let item = item.clone();
+                            move |_| {
+                                last_focus.set(index);
+                                match item.series.clone() {
+                                    Some(series) if item.episodes > 0 => {
+                                        last_focus.set(0);
+                                        show.set(Some((item.library_id, series)));
+                                    }
+                                    _ => opened.set(Some(item.clone())),
+                                }
+                            }
+                        },
+                        if let Some(poster) = &item.poster {
+                            img { src: api.artwork(poster), alt: "", loading: "lazy" }
                         }
-                    },
-                    onfocus: move |_| last_focus.set(index),
-                    onclick: {
-                        let item = item.clone();
-                        move |_| {
+                        span { class: "caption",
+                            strong { {page::label(&item.title, item.season, item.episode)} }
                             if item.episodes > 0 {
-                                last_focus.set(0);
-                                show.set(Some((item.library_id, item.title.clone())));
-                            } else {
-                                playing.set(Some(item.clone()));
+                                small { if item.episodes == 1 { "1 episode" } else { "{item.episodes} episodes" } }
+                            } else if let Some(year) = item.year {
+                                small { "{year}" }
+                            }
+                            if item.episodes == 0 && !item.watched && item.position_ms > 0 {
+                                em { "In progress" }
                             }
                         }
-                    },
-                    strong { "{item.title}" }
-                    if item.episodes > 0 {
-                        if item.unwatched > 0 {
-                            span { class: "badge", "{item.unwatched} unwatched" }
-                        } else {
-                            em { "Watched" }
+                        // Top corner, as in Plex: episodes left to watch, or a tick.
+                        if item.episodes > 0 && item.unwatched > 0 {
+                            span { class: "badge", title: "Unwatched episodes", "{item.unwatched}" }
+                        } else if item.episodes > 0 || item.watched {
+                            span { class: "badge tick", role: "img", "aria-label": "Watched", "✓" }
                         }
-                    } else if item.watched {
-                        em { "Watched" }
-                    } else if item.position_ms > 0 {
-                        em { "In progress" }
+                    }
+                    if item.episodes == 0 {
+                        button {
+                            class: "quick",
+                            "aria-label": "Play {item.title}",
+                            onclick: {
+                                let item = item.clone();
+                                move |_| {
+                                    last_focus.set(index);
+                                    playing.set(Some(item.clone()));
+                                }
+                            },
+                            "▶"
+                        }
                     }
                 }
             }
