@@ -8,13 +8,17 @@ Two separate products:
 | **Fenrir** | client download for PCs and devices | browsing and playback only: no server, database, scanner or server mode |
 
 ## NAS: use the published image
-CI publishes `ghcr.io/rackoy06/fenrir-server` (x86-64) after the tests
-pass. Nothing is compiled on the NAS.
+CI publishes `ghcr.io/rackoy06/fenrir-server` (x86-64) after the tests pass.
+Nothing is compiled on the NAS. Once the package is public (package settings on
+GitHub, Change visibility) no sign-in is needed: start at step 3.
 
+While it is still private:
 1. On GitHub: Settings, Developer settings, Personal access tokens, **Tokens
    (classic)**. Create one with only `read:packages` and an expiry date.
-2. On the NAS, sign in once and paste the token at the password prompt:
-   `sudo docker login ghcr.io -u Rackoy06`
+2. On the NAS: `sudo docker login ghcr.io -u Rackoy06`, pasting the token at the
+   password prompt.
+
+Then:
 3. Make a folder for Fenrir containing [compose.nas.yaml](../deploy/compose.nas.yaml)
    as `compose.yaml`, then create its config directory:
    `mkdir -p configs/fenrir && sudo chown 568:568 configs/fenrir`
@@ -23,7 +27,6 @@ pass. Nothing is compiled on the NAS.
 5. `sudo docker logs fenrir` shows the setup code. Open `http://<NAS address>:8940`.
 
 Update with `sudo docker compose pull && sudo docker compose up -d`.
-Docker stores the token on the NAS; revoke it on GitHub if that is ever a concern.
 
 ## Build from source with Docker Compose
 1. Create the config directory and give it to the container user:
