@@ -39,6 +39,10 @@ pub struct App {
     conversions: Mutex<HashMap<String, play::Conversion>>,
     /// Where converted files are written.
     pub(crate) transcode_dir: PathBuf,
+    /// Subtitle files being read, so each is read once however many ask.
+    pub(crate) extracting: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Reading one goes through a whole film, so only a few run together.
+    pub(crate) extractors: tokio::sync::Semaphore,
     /// Why the last metadata fetch stopped short, for Settings.
     pub(crate) problem: Mutex<Option<String>>,
     /// One fetch at a time per library; libraries do not wait for each other.
@@ -69,6 +73,8 @@ impl App {
             busy: Default::default(),
             conversions: Default::default(),
             transcode_dir,
+            extracting: Default::default(),
+            extractors: tokio::sync::Semaphore::new(2),
             fetching: Default::default(),
             problem: Default::default(),
             tmdb,

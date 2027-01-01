@@ -294,6 +294,9 @@ pub struct TrackName {
     /// `off` for no subtitles.
     pub language: String,
     pub title: String,
+    /// Tells apart tracks that are otherwise alike.
+    #[serde(default)]
+    pub number: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]

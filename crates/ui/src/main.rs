@@ -766,6 +766,7 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
             audio: Some(TrackName {
                 language: track.language.clone(),
                 title: track.title.clone(),
+                number: track.number,
             }),
             subtitle: None,
         };
@@ -793,11 +794,12 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
             subtitle: Some(track.map_or_else(
                 || TrackName {
                     language: "off".into(),
-                    title: String::new(),
+                    ..TrackName::default()
                 },
                 |t| TrackName {
                     language: t.language.clone(),
                     title: t.title.clone(),
+                    number: t.number,
                 },
             )),
         };

@@ -115,9 +115,23 @@ async fn extract(app: &App, path: &std::path::Path, item: i64, number: usize) ->
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs());
+        .map_or(0, |d| d.as_nanos());
     let dir = app.transcode_dir.join("subtitles");
-    let kept = dir.join(format!("{item}-{number}-{}-{changed}.vtt", meta.len()));
+    let name = format!("{item}-{number}-{}-{changed}.vtt", meta.len());
+    let kept = dir.join(&name);
+    if let Ok(text) = tokio::fs::read_to_string(&kept).await {
+        return Ok(text);
+    }
+    let lock = app
+        .extracting
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(name)
+        .or_default()
+        .clone();
+    let _one_reader = lock.lock().await;
+    let _turn = app.extractors.acquire().await.map_err(|_| FAILED)?;
+    // Someone else may have read it while this waited.
     if let Ok(text) = tokio::fs::read_to_string(&kept).await {
         return Ok(text);
     }

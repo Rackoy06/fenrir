@@ -31,11 +31,13 @@ pub struct Probe {
 const TEXT_SUBTITLES: &[&str] = &["subrip", "ass", "ssa", "mov_text", "webvtt", "text"];
 
 /// The track a viewer's earlier choice points to: the same language and name,
-/// else the same language.
+/// at the same place if several are alike, else the same language.
 pub fn matching(tracks: &[Track], wanted: &TrackName) -> Option<usize> {
     let language = || tracks.iter().filter(|t| t.language == wanted.language);
-    language()
-        .find(|t| t.title == wanted.title)
+    let named = || language().filter(|t| t.title == wanted.title);
+    named()
+        .find(|t| t.number == wanted.number)
+        .or_else(|| named().next())
         .or_else(|| language().next())
         .map(|t| t.number)
 }
@@ -204,7 +206,7 @@ pub async fn start(
     command.args(["-protocol_whitelist", "file"]);
     command.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0), "-i"]);
     command.arg(input);
-    command.args(["-map", "0:v:0?", "-map"]);
+    command.args(["-map", "0:V:0?", "-map"]);
     command.arg(format!("0:a:{}?", probe.audio_track));
     command.args(["-sn", "-dn"]);
     command.args(["-c:v", "copy"]);
@@ -288,6 +290,21 @@ mod tests {
         probe.use_audio(0);
         assert!(!probe.audio_needs_converting());
         assert!(!Probe::default().audio_needs_converting());
+    }
+
+    #[test]
+    fn alike_tracks_are_told_apart() {
+        let alike = |number| Track {
+            number,
+            ..Track::default()
+        };
+        let wanted = TrackName {
+            number: 1,
+            ..TrackName::default()
+        };
+        assert_eq!(matching(&[alike(0), alike(1)], &wanted), Some(1));
+        // The next episode may have only one.
+        assert_eq!(matching(&[alike(0)], &wanted), Some(0));
     }
 
     #[test]
