@@ -8,10 +8,16 @@ WEB="${WEB:-$TARGET/web}"
 WORK="$(cygpath -m "$(mktemp -d)")"
 npm ci --silent
 export BROWSER_CHANNEL=msedge
-node media.js "$WORK/media"
+node media.js "$WORK/media/library"
+# Conversion is checked only where FFmpeg is available.
+CONVERT=
+if command -v "${FENRIR_FFMPEG:-ffmpeg}" >/dev/null; then
+  bash convert-media.sh "$WORK/media/convert"
+  CONVERT="$WORK/media/convert"
+fi
 FENRIR_DATA="$WORK/config" FENRIR_BIND=127.0.0.1:8947 FENRIR_WEB_DIR="$WEB" \
   "$TARGET/release/fenrir-server.exe" >"$WORK/server.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER' EXIT
 for _ in $(seq 50); do grep -q 'listening on' "$WORK/server.log" && break; sleep 0.1; done
-BASE=http://127.0.0.1:8947 MEDIA="$WORK/media" DESKTOP_EXE="$TARGET/debug/fenrir.exe" node run.js
+BASE=http://127.0.0.1:8947 MEDIA="$WORK/media/library" CONVERT="$CONVERT" DESKTOP_EXE="$TARGET/debug/fenrir.exe" node run.js

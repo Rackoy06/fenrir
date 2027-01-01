@@ -13,6 +13,8 @@ RUN cp -r crates/ui/web/. /web/ && mkdir /config
 
 FROM debian:trixie-slim
 LABEL org.opencontainers.image.source=https://github.com/Rackoy06/fenrir
+# FFmpeg converts sound the viewer's device cannot play.
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/fenrir-server /usr/local/bin/
 COPY --from=build /web /usr/share/fenrir/web
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/fenrir-entrypoint

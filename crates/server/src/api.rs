@@ -1,6 +1,6 @@
 //! HTTP routes. Every handler that exposes media checks the caller's library access.
 
-use crate::{auth, scan};
+use crate::{auth, play, scan};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
@@ -34,6 +34,10 @@ pub struct App {
     busy: Mutex<Vec<i64>>,
     /// Argon2 is deliberately expensive, so only a few may run at once.
     hashing: Arc<tokio::sync::Semaphore>,
+    /// Conversions in progress, by their unguessable id.
+    conversions: Mutex<HashMap<String, play::Conversion>>,
+    /// Where converted files are written.
+    transcode_dir: PathBuf,
     /// Compared against when a username does not exist, to level response times.
     dummy_hash: String,
 }
@@ -41,13 +45,17 @@ pub struct App {
 pub type Shared = Arc<App>;
 
 impl App {
-    pub fn new(db: Connection) -> Shared {
+    pub fn new(db: Connection, transcode_dir: PathBuf) -> Shared {
+        // Left over from a previous run.
+        let _ = std::fs::remove_dir_all(&transcode_dir);
         Arc::new(App {
             db: Mutex::new(db),
             attempts: Default::default(),
             tickets: Default::default(),
             scanning: Default::default(),
             busy: Default::default(),
+            conversions: Default::default(),
+            transcode_dir,
             hashing: Arc::new(tokio::sync::Semaphore::new(2)),
             dummy_hash: auth::hash_password(&auth::random_hex::<16>()).expect("hashing works"),
         })
@@ -62,6 +70,10 @@ impl App {
         self.db()
             .query_row("SELECT NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))
             .unwrap_or(false)
+    }
+
+    fn conversions(&self) -> MutexGuard<'_, HashMap<String, play::Conversion>> {
+        self.conversions.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn busy(&self) -> MutexGuard<'_, Vec<i64>> {
@@ -194,6 +206,9 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/items/{id}/progress", put(set_progress))
         .route("/api/items/{id}/ticket", post(ticket))
         .route("/api/stream/{ticket}", get(stream))
+        .route("/api/items/{id}/play", post(start_playing))
+        .route("/api/play/{id}", axum::routing::delete(stop_playing))
+        .route("/api/hls/{id}/{file}", get(hls))
         .with_state(app);
     let router = match web_dir {
         Some(dir) => router.fallback_service(ServeDir::new(dir)),
@@ -849,6 +864,8 @@ pub async fn scan_on_schedule(app: Shared) {
     let mut last: Option<Instant> = None;
     loop {
         tokio::time::sleep(Duration::from_secs(60)).await;
+        app.conversions()
+            .retain(|_, c| c.used.elapsed() < play::IDLE);
         let minutes = settings(&app.db()).map_or(0, |s| s.scan_minutes);
         let due = last.is_none_or(|at| at.elapsed().as_secs() >= minutes as u64 * 60);
         if minutes > 0 && due {
@@ -1035,23 +1052,12 @@ async fn ticket(
     }))
 }
 
-/// A ticket works only while its session and library access are still valid.
-async fn stream(
-    State(app): State<Shared>,
-    UrlPath(token): UrlPath<String>,
-    request: Request,
-) -> Reply<Response> {
-    let (session, item_id) = app
-        .tickets
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&token)
-        .filter(|t| t.expires_at > now())
-        .map(|t| (t.session.clone(), t.item_id))
-        .ok_or(NOT_FOUND)?;
+/// The item's file, provided the session may still see it. Resolved and
+/// checked to be inside its library folder.
+async fn media_path(app: &App, session: &str, item_id: i64) -> Reply<PathBuf> {
     let (root, relative) = {
         let db = app.db();
-        let user = user_for(&db, &session)?.ok_or(NOT_FOUND)?;
+        let user = user_for(&db, session)?.ok_or(NOT_FOUND)?;
         require_item(&db, &user, item_id)?;
         db.query_row(
             "SELECT fo.path, f.rel_path FROM edition_items ei
@@ -1078,6 +1084,136 @@ async fn stream(
     if !path.starts_with(&root) {
         return Err(NOT_FOUND);
     }
+    Ok(path)
+}
+
+/// How much is kept before the resume point, so it is possible to step back.
+const REWIND_MS: i64 = 60_000;
+const MAX_CONVERSIONS: usize = 3;
+
+async fn start_playing(
+    State(app): State<Shared>,
+    user: User,
+    UrlPath(id): UrlPath<i64>,
+    Json(body): Json<PlayRequest>,
+) -> Reply<Json<PlayInfo>> {
+    let path = media_path(&app, &user.session, id).await?;
+    let probe = play::probe(&path).await;
+    let duration_ms = probe.as_ref().map_or(0, |p| p.duration_ms);
+    let converting = body.convert || probe.as_ref().is_some_and(|p| p.audio_needs_converting());
+    if !converting {
+        let Json(ticket) = ticket(State(app), user, UrlPath(id)).await?;
+        return Ok(Json(PlayInfo {
+            url: ticket.url,
+            converted: None,
+            offset_ms: 0,
+            duration_ms,
+        }));
+    }
+    let probe = probe.ok_or(Failure(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "the server cannot convert this file",
+    ))?;
+    {
+        let mut running = app.conversions();
+        // One per viewer: starting another ends the last.
+        running.retain(|_, c| c.user_id != user.id && c.used.elapsed() < play::IDLE);
+        if running.len() >= MAX_CONVERSIONS {
+            return Err(Failure(
+                StatusCode::TOO_MANY_REQUESTS,
+                "the server is already converting for other viewers",
+            ));
+        }
+    }
+    let offset_ms = (body.start_ms - REWIND_MS).max(0);
+    let token = auth::random_hex::<32>();
+    let conversion = play::start(
+        &path,
+        app.transcode_dir.join(&token),
+        &probe,
+        offset_ms,
+        user.id,
+        user.session,
+        id,
+    )
+    .await
+    .ok_or(Failure(
+        StatusCode::UNSUPPORTED_MEDIA_TYPE,
+        "the server could not convert this file",
+    ))?;
+    app.conversions().insert(token.clone(), conversion);
+    Ok(Json(PlayInfo {
+        url: format!("/api/hls/{token}/index.m3u8"),
+        converted: Some(token),
+        offset_ms,
+        duration_ms,
+    }))
+}
+
+async fn stop_playing(
+    State(app): State<Shared>,
+    user: User,
+    UrlPath(id): UrlPath<String>,
+) -> StatusCode {
+    let mut running = app.conversions();
+    if running.get(&id).is_some_and(|c| c.user_id == user.id) {
+        running.remove(&id);
+    }
+    StatusCode::NO_CONTENT
+}
+
+/// Serves a conversion's files. The id is the credential, as for stream tickets.
+async fn hls(
+    State(app): State<Shared>,
+    UrlPath((id, file)): UrlPath<(String, String)>,
+    request: Request,
+) -> Reply<Response> {
+    let kind = play::content_type(&file).ok_or(NOT_FOUND)?;
+    let (session, item_id, dir) = {
+        let mut running = app.conversions();
+        let conversion = running.get_mut(&id).ok_or(NOT_FOUND)?;
+        conversion.used = Instant::now();
+        (
+            conversion.session.clone(),
+            conversion.item_id,
+            conversion.dir.clone(),
+        )
+    };
+    {
+        let db = app.db();
+        let user = user_for(&db, &session)?.ok_or(NOT_FOUND)?;
+        require_item(&db, &user, item_id)?;
+    }
+    let mut response = ServeFile::new(dir.join(file))
+        .oneshot(request)
+        .await
+        .expect("infallible")
+        .into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
+    // The desktop client's player loads these from another origin.
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    Ok(response)
+}
+
+/// A ticket works only while its session and library access are still valid.
+async fn stream(
+    State(app): State<Shared>,
+    UrlPath(token): UrlPath<String>,
+    request: Request,
+) -> Reply<Response> {
+    let (session, item_id) = app
+        .tickets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&token)
+        .filter(|t| t.expires_at > now())
+        .map(|t| (t.session.clone(), t.item_id))
+        .ok_or(NOT_FOUND)?;
+    let path = media_path(&app, &session, item_id).await?;
     let response = ServeFile::new(path)
         .oneshot(request)
         .await

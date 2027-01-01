@@ -404,15 +404,52 @@ fn Grid(
     }
 }
 
+/// Points the video at a converted (HLS) stream, starting `at` seconds in.
+fn attach(url: &str, at: f64) {
+    // The desktop client has no page to load the library from.
+    #[cfg(not(target_arch = "wasm32"))]
+    document::eval(include_str!("../web/hls.light.min.js"));
+    let script = format!(
+        "const v = document.getElementById('player'), url = {url:?};
+         window.hlsPlayer?.destroy();
+         window.hlsPlayer = null;
+         // Safari plays HLS itself; other engines need the library.
+         if (!/Apple/.test(navigator.vendor) && window.Hls?.isSupported()) {{
+             const hls = new Hls({{ startPosition: {at} }});
+             hls.on(Hls.Events.ERROR, (_, e) => {{ if (e.fatal) v.dispatchEvent(new Event('error')); }});
+             hls.loadSource(url);
+             hls.attachMedia(v);
+             window.hlsPlayer = hls;
+             v.play().catch(() => {{}});
+         }} else {{
+             v.src = url;
+         }}"
+    );
+    document::eval(&script);
+}
+
 #[component]
 fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
     let api = use_signal(|| api);
     let id = item.id;
     let start = item.position_ms;
-    let url = use_resource(move || async move { api().stream_url(id).await });
+    // Set when the file would not open as it is.
+    let mut convert = use_signal(|| false);
+    let source = use_resource(move || {
+        let request = PlayRequest {
+            start_ms: start,
+            convert: convert(),
+        };
+        async move { api().play(id, &request).await }
+    });
     let mut error = use_signal(String::new);
+    let info = move || match &*source.peek() {
+        Some(Ok(info)) => Some(info.clone()),
+        _ => None,
+    };
 
     let save = move || async move {
+        let Some(info) = info() else { return };
         let script = "const v = document.getElementById('player'); return v ? [v.currentTime, v.duration || 0] : [0, 0];";
         let Ok([position, duration]) = document::eval(script).join::<[f64; 2]>().await else {
             return;
@@ -420,7 +457,15 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
         if position <= 0.0 {
             return;
         }
-        let watched = duration > 0.0 && position / duration >= 0.9;
+        // A converted stream starts part-way in and is still growing.
+        let offset = info.offset_ms as f64 / 1000.0;
+        let position = position + offset;
+        let total = if info.duration_ms > 0 {
+            info.duration_ms as f64 / 1000.0
+        } else {
+            duration + offset
+        };
+        let watched = total > 0.0 && position / total >= 0.9;
         let position_ms = if watched {
             0
         } else {
@@ -438,6 +483,10 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
     };
     let leave = move || async move {
         save().await;
+        if let Some(conversion) = info().and_then(|i| i.converted) {
+            document::eval("window.hlsPlayer?.destroy(); window.hlsPlayer = null;");
+            let _ = api().stop(&conversion).await;
+        }
         on_back.call(());
     };
 
@@ -453,31 +502,51 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
             },
             button { onclick: move |_| leave(), "Back" }
             span { "{item.title}" }
-            match &*url.read() {
+            match &*source.read() {
                 None => rsx! { p { "Opening…" } },
                 Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
-                Some(Ok(src)) => rsx! {
-                    video {
-                        id: "player",
-                        src: "{src}",
-                        controls: true,
-                        autoplay: true,
-                        // Keeps iPhone from forcing its own fullscreen player.
-                        "playsinline": "true",
-                        onmounted: move |e| async move { let _ = e.data().set_focus(true).await; },
-                        onloadedmetadata: move |_| {
-                            if start > 0 {
-                                let seconds = start as f64 / 1000.0;
-                                document::eval(&format!("document.getElementById('player').currentTime = {seconds};"));
-                            }
-                        },
-                        onpause: move |_| save(),
-                        onended: move |_| save(),
-                        onerror: move |_| error.set("This device cannot play this file yet.".into()),
+                Some(Ok(found)) => {
+                    let found = found.clone();
+                    let converted = found.converted.is_some();
+                    let at = (start - found.offset_ms).max(0) as f64 / 1000.0;
+                    let url = found.url.clone();
+                    rsx! {
+                        video {
+                            key: "{found.url}",
+                            id: "player",
+                            src: if !converted { "{found.url}" },
+                            controls: true,
+                            autoplay: true,
+                            // Keeps iPhone from forcing its own fullscreen player.
+                            "playsinline": "true",
+                            onmounted: move |e| {
+                                error.set(String::new());
+                                if converted {
+                                    attach(&url, at);
+                                }
+                                async move { let _ = e.data().set_focus(true).await; }
+                            },
+                            onloadedmetadata: move |_| {
+                                if at > 0.0 {
+                                    document::eval(&format!("document.getElementById('player').currentTime = {at};"));
+                                }
+                            },
+                            onpause: move |_| save(),
+                            onended: move |_| save(),
+                            onerror: move |_| {
+                                if !converted && !convert() {
+                                    convert.set(true);
+                                } else {
+                                    error.set("This device cannot play this file yet.".into());
+                                }
+                            },
+                        }
+                        if converted {
+                            p { "Converting the sound as you watch; the timeline grows as it goes." }
+                        }
+                        p { class: "error", role: "alert", "{error}" }
                     }
-                    p { class: "error", role: "alert", "{error}" }
-                    p { "This prototype plays only formats the WebView supports. No transcoding yet." }
-                },
+                }
             }
         }
     }

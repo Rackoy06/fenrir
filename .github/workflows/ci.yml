@@ -17,6 +17,7 @@ jobs:
       - run: rustup toolchain install 1.101 --profile minimal -c clippy,rustfmt && rustup default 1.101
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: sudo apt-get update && sudo apt-get install -y ffmpeg
       - run: cargo test --locked
 
   container:
@@ -28,6 +29,8 @@ jobs:
     timeout-minutes: 45
     env:
       MEDIA_PATH: ${{ github.workspace }}/test-media
+      # Real Chrome: the open-source build cannot decode AAC or H.264.
+      BROWSER_CHANNEL: chrome
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -38,7 +41,9 @@ jobs:
         run: |
           npm ci
           npx playwright-core install --with-deps chromium
-          node media.js "$MEDIA_PATH"
+          node media.js "$MEDIA_PATH/library"
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          bash convert-media.sh "$MEDIA_PATH/convert"
       - name: Build and start the container
         run: |
           # No config folder beforehand: the image must cope on its own.
@@ -52,7 +57,7 @@ jobs:
       - name: Browse and play against the container
         working-directory: tests/e2e
         run: |
-          MEDIA=/media node run.js
+          MEDIA=/media/library CONVERT=/media/convert node run.js
       - name: State survives a restart
         run: |
           docker compose -f deploy/compose.yaml restart

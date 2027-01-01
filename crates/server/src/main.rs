@@ -1,6 +1,7 @@
 mod api;
 mod auth;
 mod db;
+mod play;
 mod scan;
 #[cfg(test)]
 mod tests;
@@ -20,7 +21,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     std::fs::create_dir_all(&data)?;
-    let app = api::App::new(db::open(&data.join("fenrir.db"))?);
+    let transcode = var("FENRIR_TRANSCODE_DIR").map(PathBuf::from);
+    let app = api::App::new(
+        db::open(&data.join("fenrir.db"))?,
+        transcode.unwrap_or_else(|| data.join("transcode")),
+    );
 
     let listener = tokio::net::TcpListener::bind(&bind)
         .await

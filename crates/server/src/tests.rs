@@ -17,7 +17,10 @@ struct Server {
 
 fn server() -> Server {
     let data = tempfile::tempdir().unwrap();
-    let app = api::App::new(db::open(&data.path().join("t.db")).unwrap());
+    let app = api::App::new(
+        db::open(&data.path().join("t.db")).unwrap(),
+        data.path().join("transcode"),
+    );
     Server {
         router: api::router(app.clone(), None),
         app,
@@ -595,4 +598,59 @@ async fn shows_are_grouped_and_films_are_not() {
         .call("GET", "/api/items?series=Show", &token, Value::Null)
         .await;
     assert_eq!(inside["total"], 2);
+}
+
+/// Needs ffmpeg and ffprobe (`FENRIR_FFMPEG`, `FENRIR_FFPROBE` or on the path).
+/// Skipped where they are missing, except in CI.
+#[tokio::test]
+async fn unplayable_audio_is_converted() {
+    let s = server();
+    let token = s.admin().await;
+    let film = s.media.path().join("film.mkv");
+    let ffmpeg = std::env::var("FENRIR_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let made = std::process::Command::new(ffmpeg)
+        .args([
+            "-loglevel",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "testsrc=size=160x90:rate=25",
+        ])
+        .args([
+            "-f", "lavfi", "-i", "sine", "-t", "20", "-c:v", "mpeg4", "-g", "25", "-c:a", "ac3",
+        ])
+        .arg(&film)
+        .status()
+        .is_ok_and(|status| status.success());
+    if !made {
+        assert!(std::env::var("CI").is_err(), "CI must have ffmpeg");
+        eprintln!("skipped: no ffmpeg");
+        return;
+    }
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let item = s.items(&token).await[0]["id"].as_i64().unwrap();
+    let url = format!("/api/items/{item}/play");
+    let body = json!({"start_ms": 0, "convert": false});
+    let (status, info) = s.call("POST", &url, &token, body).await;
+    assert_eq!(status, StatusCode::OK, "{info}");
+    assert!(info["duration_ms"].as_i64().unwrap() >= 19_000);
+    let id = info["converted"].as_str().unwrap().to_string();
+
+    let playlist = info["url"].as_str().unwrap();
+    let (status, bytes) = s.range(playlist, "bytes=0-").await;
+    assert!(status.is_success());
+    assert!(String::from_utf8_lossy(&bytes).contains("seg00000.m4s"));
+    let (status, _) = s
+        .range(&format!("/api/hls/{id}/init.mp4"), "bytes=0-")
+        .await;
+    assert!(status.is_success());
+    let (status, _) = s.range(&format!("/api/hls/{id}/other"), "bytes=0-").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let stop = format!("/api/play/{id}");
+    s.call("DELETE", &stop, &token, Value::Null).await;
+    let (status, _) = s.range(playlist, "bytes=0-").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }

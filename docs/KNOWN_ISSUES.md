@@ -6,8 +6,12 @@
   progress count.
 - A new server belongs to whoever creates the first account. Sign up as soon as
   it starts.
-- No transcoding, remux, probing, subtitles or audio track selection. Playback
-  is whatever the WebView's `<video>` can decode; many MKV/HEVC/ASS files fail.
+- Sound a browser cannot play (AC3, DTS, TrueHD) is converted to AAC and files
+  that will not open are repackaged, picture untouched. No video transcoding,
+  subtitles or audio track choice: the default track is used.
+- A conversion starts a minute before the resume point and its timeline grows as
+  it goes. It uses disk space up to about the size of the film, in
+  `/config/transcode`, until you leave the player.
 - Native playback engines (libmpv, Media3, AVPlayer) not started.
 - No metadata, artwork or filesystem-triggered scans.
 - UI shows only the first 500 items; no virtualised grid.

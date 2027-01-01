@@ -160,19 +160,17 @@ impl Api {
         self.scan(added.id).await
     }
 
-    pub async fn stream_url(&self, item: i64) -> Result<String, String> {
-        let ticket: StreamTicket = self
-            .json(
-                Method::POST,
-                &format!("/api/items/{item}/ticket"),
-                None::<&()>,
-            )
-            .await?;
-        Ok(format!(
-            "{}{}",
-            self.server.trim_end_matches('/'),
-            ticket.url
-        ))
+    /// How to play an item; the returned address is made absolute.
+    pub async fn play(&self, item: i64, request: &PlayRequest) -> Result<PlayInfo, String> {
+        let path = format!("/api/items/{item}/play");
+        let mut info: PlayInfo = self.json(Method::POST, &path, Some(request)).await?;
+        info.url = format!("{}{}", self.server.trim_end_matches('/'), info.url);
+        Ok(info)
+    }
+
+    pub async fn stop(&self, conversion: &str) -> Result<(), String> {
+        let path = format!("/api/play/{conversion}");
+        self.change(Method::DELETE, path, None::<&()>).await
     }
 
     pub async fn save_progress(&self, item: i64, progress: &Progress) -> Result<(), String> {

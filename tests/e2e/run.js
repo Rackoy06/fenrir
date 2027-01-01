@@ -2,12 +2,13 @@
 //   BASE        server address
 //   PHASE       "first" (fresh server) or "restarted" (same config, after a restart)
 //   MEDIA       media folder as the server sees it (first phase)
+//   CONVERT     optional folder, as the server sees it, made by convert-media.sh
 //   DESKTOP_EXE optional desktop client to test (Windows)
 const { chromium, devices } = require("playwright-core");
 const { spawn } = require("child_process");
 const fs = require("fs"), path = require("path");
 
-const { BASE = "http://127.0.0.1:8940", PHASE = "first", MEDIA, DESKTOP_EXE } = process.env;
+const { BASE = "http://127.0.0.1:8940", PHASE = "first", MEDIA, CONVERT, DESKTOP_EXE } = process.env;
 const shots = path.join(__dirname, "screenshots");
 const credentials = { username: "admin", password: "synthetic-test-pw" };
 const ok = (name, condition) => {
@@ -58,6 +59,26 @@ async function browseAndPlay(page, label) {
   await sleep(500);
   ok(`${label}: focus returns to the same tile`, (await focused()) === 1);
   ok(`${label}: progress shown`, (await page.locator(".tile").nth(1).locator("em").count()) === 1);
+}
+
+// Plays a film with AC3 sound, then removes its library again.
+async function conversion(page) {
+  const session = await page.evaluate(() => JSON.parse(localStorage.getItem("fenrir.session")));
+  const headers = { authorization: `Bearer ${session.token}` };
+  const api = (method, url, data) => page.request.fetch(`${BASE}/api${url}`, { method, headers, data });
+  const library = await (await api("POST", "/libraries", { name: "Convert", path: CONVERT })).json();
+  await api("POST", `/libraries/${library.id}/scan`);
+  await page.reload();
+  await page.getByRole("navigation").getByRole("button", { name: "Convert" }).click();
+  await page.locator(".tile", { hasText: "Surround Film" }).click();
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime > 2, null, { timeout: 30000 });
+  const heard = await page.evaluate(() => document.getElementById("player").webkitAudioDecodedByteCount);
+  ok("convert: AC3 film plays with sound", heard > 0);
+  await page.keyboard.press("Escape");
+  await page.locator(".tile", { hasText: "Surround Film" }).waitFor();
+  await api("DELETE", `/libraries/${library.id}`);
+  await page.reload();
+  await tilesReady(page);
 }
 
 async function browser_(browser) {
@@ -131,6 +152,7 @@ async function browser_(browser) {
   ok("web: stays signed in after reload", true);
   const manifest = await (await page.request.get(`${BASE}/manifest.webmanifest`)).json();
   ok("web: installable manifest", manifest.display === "standalone");
+  if (CONVERT) await conversion(page);
   for (const icon of [...manifest.icons.map((i) => i.src), "apple-touch-icon.png"]) {
     ok(`web: ${icon} served`, (await page.request.get(`${BASE}/${icon}`)).ok());
   }

@@ -1,0 +1,213 @@
+//! Playback conversion: when a browser cannot play a file as it is, the picture
+//! is copied unchanged and the sound converted to AAC, served as HLS.
+
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::process::{Child, Command};
+
+/// Audio every supported browser decodes. Anything else is converted.
+const PLAYABLE_AUDIO: &[&str] = &["aac", "mp3", "opus", "vorbis", "flac"];
+
+/// A conversion nobody has asked about for this long is thrown away.
+pub const IDLE: Duration = Duration::from_secs(3600);
+
+#[derive(Debug, Default, PartialEq)]
+pub struct Probe {
+    pub duration_ms: i64,
+    pub video: Option<String>,
+    pub audio: Option<String>,
+    pub channels: i64,
+}
+
+impl Probe {
+    pub fn audio_needs_converting(&self) -> bool {
+        self.audio
+            .as_deref()
+            .is_some_and(|codec| !PLAYABLE_AUDIO.contains(&codec))
+    }
+}
+
+fn program(variable: &str, fallback: &str) -> String {
+    std::env::var(variable)
+        .ok()
+        .filter(|v| !v.is_empty())
+        .unwrap_or_else(|| fallback.into())
+}
+
+fn parse(json: &[u8]) -> Option<Probe> {
+    let value: serde_json::Value = serde_json::from_slice(json).ok()?;
+    let streams = value["streams"].as_array()?;
+    let of = |kind: &'static str| streams.iter().filter(move |s| s["codec_type"] == kind);
+    // Cover art counts as a video stream; skip it.
+    let video = of("video").find(|s| s["disposition"]["attached_pic"] != 1);
+    let audio = of("audio")
+        .find(|s| s["disposition"]["default"] == 1)
+        .or_else(|| of("audio").next());
+    let name = |s: &serde_json::Value| s["codec_name"].as_str().map(str::to_owned);
+    let seconds: f64 = value["format"]["duration"]
+        .as_str()
+        .and_then(|d| d.parse().ok())
+        .unwrap_or(0.0);
+    Some(Probe {
+        duration_ms: (seconds * 1000.0) as i64,
+        video: video.and_then(name),
+        audio: audio.and_then(name),
+        channels: audio.and_then(|s| s["channels"].as_i64()).unwrap_or(0),
+    })
+}
+
+/// `None` when the file cannot be examined, for example without ffprobe.
+pub async fn probe(path: &Path) -> Option<Probe> {
+    let run = Command::new(program("FENRIR_FFPROBE", "ffprobe"))
+        .args(["-v", "error", "-protocol_whitelist", "file"])
+        .args([
+            "-show_entries",
+            "format=duration:stream=codec_type,codec_name,channels:stream_disposition=default,attached_pic",
+        ])
+        .args(["-of", "json"])
+        .arg(path)
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(60), run)
+        .await
+        .ok()?
+        .ok()?;
+    output.status.success().then(|| parse(&output.stdout))?
+}
+
+/// One running (or finished) conversion. Dropping it stops ffmpeg and removes
+/// the converted files.
+pub struct Conversion {
+    pub user_id: i64,
+    pub session: String,
+    pub item_id: i64,
+    pub dir: PathBuf,
+    pub used: Instant,
+    child: Option<Child>,
+}
+
+impl Drop for Conversion {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.start_kill();
+            // Windows keeps files locked until the process has gone.
+            let dir = std::mem::take(&mut self.dir);
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                runtime.spawn(async move {
+                    let _ = child.wait().await;
+                    let _ = tokio::fs::remove_dir_all(dir).await;
+                });
+                return;
+            }
+        }
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Starts converting `input` from `start_ms` and waits for the first segment.
+pub async fn start(
+    input: &Path,
+    dir: PathBuf,
+    probe: &Probe,
+    start_ms: i64,
+    user_id: i64,
+    session: String,
+    item_id: i64,
+) -> Option<Conversion> {
+    tokio::fs::create_dir_all(&dir).await.ok()?;
+    let mut command = Command::new(program("FENRIR_FFMPEG", "ffmpeg"));
+    command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
+    command.args(["-protocol_whitelist", "file"]);
+    command.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0), "-i"]);
+    command.arg(input);
+    command.args(["-map", "0:v:0?", "-map", "0:a:0?", "-sn", "-dn"]);
+    command.args(["-c:v", "copy"]);
+    if probe.video.as_deref() == Some("hevc") {
+        // The tag Apple devices require.
+        command.args(["-tag:v", "hvc1"]);
+    }
+    command.args(["-c:a", "aac", "-b:a", "384k"]);
+    if probe.channels > 6 {
+        command.args(["-ac", "6"]);
+    }
+    command.args(["-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event"]);
+    command.args(["-hls_segment_type", "fmp4", "-hls_flags", "temp_file"]);
+    command.args(["-hls_segment_filename", "seg%05d.m4s", "index.m3u8"]);
+    let child = command
+        .current_dir(&dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| eprintln!("cannot run ffmpeg: {e}"))
+        .ok()?;
+    let mut conversion = Conversion {
+        user_id,
+        session,
+        item_id,
+        dir,
+        used: Instant::now(),
+        child: Some(child),
+    };
+    let playlist = conversion.dir.join("index.m3u8");
+    for _ in 0..600 {
+        if tokio::fs::read_to_string(&playlist)
+            .await
+            .is_ok_and(|p| p.contains(".m4s"))
+        {
+            return Some(conversion);
+        }
+        if let Ok(Some(status)) = conversion.child.as_mut()?.try_wait()
+            && !status.success()
+        {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    None
+}
+
+/// Only the files a conversion produces may be requested.
+pub fn content_type(file: &str) -> Option<&'static str> {
+    match file {
+        "index.m3u8" => Some("application/vnd.apple.mpegurl"),
+        "init.mp4" => Some("video/mp4"),
+        _ => file
+            .strip_prefix("seg")
+            .and_then(|f| f.strip_suffix(".m4s"))
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .map(|_| "video/iso.segment"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_codecs_and_decides() {
+        let probe = parse(
+            br#"{"format":{"duration":"90.5"},"streams":[
+                {"codec_type":"video","codec_name":"mjpeg","disposition":{"attached_pic":1}},
+                {"codec_type":"video","codec_name":"h264"},
+                {"codec_type":"audio","codec_name":"aac"},
+                {"codec_type":"audio","codec_name":"dts","channels":8,"disposition":{"default":1}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(probe.duration_ms, 90_500);
+        assert_eq!(probe.video.as_deref(), Some("h264"));
+        assert_eq!(probe.audio.as_deref(), Some("dts"));
+        assert!(probe.audio_needs_converting());
+        assert!(!Probe::default().audio_needs_converting());
+    }
+
+    #[test]
+    fn only_conversion_output_can_be_requested() {
+        assert!(content_type("seg00001.m4s").is_some());
+        for bad in ["../fenrir.db", "seg.m4s", "seg1.m4s/..", "index.m3u8.tmp"] {
+            assert!(content_type(bad).is_none(), "{bad}");
+        }
+    }
+}

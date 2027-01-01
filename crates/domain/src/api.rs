@@ -140,6 +140,26 @@ pub struct ScanReport {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PlayRequest {
+    /// Where the viewer will start, in milliseconds.
+    pub start_ms: i64,
+    /// Convert even if the sound would play: the file failed to open as it is.
+    pub convert: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayInfo {
+    /// Path relative to the server root.
+    pub url: String,
+    /// An HLS playlist made for this viewer, to be closed afterwards.
+    pub converted: Option<String>,
+    /// Where the start of the stream sits within the film.
+    pub offset_ms: i64,
+    /// Length of the whole film; 0 if unknown.
+    pub duration_ms: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StreamTicket {
     /// Path relative to the server root.
     pub url: String,
