@@ -63,6 +63,9 @@ pub fn beside(video: &Path) -> Vec<(PathBuf, Track)> {
                     .join(" "),
                 default: false,
                 forced: words.iter().any(|w| w.eq_ignore_ascii_case("forced")),
+                styled: path.extension().is_some_and(|e| {
+                    e.eq_ignore_ascii_case("ass") || e.eq_ignore_ascii_case("ssa")
+                }),
             };
             (path, track)
         })
@@ -73,6 +76,7 @@ pub fn routes() -> Router<Shared> {
     Router::new()
         .route("/api/items/{id}/choice", put(choose))
         .route("/api/subtitles/{ticket}/{number}", get(subtitles))
+        .route("/api/subtitles/{ticket}/fonts/{number}", get(font))
 }
 
 /// What a choice applies to: a whole show, or a single film.
@@ -133,34 +137,73 @@ async fn choose(
 }
 
 #[derive(Deserialize)]
-struct Shift {
+struct Wanted {
     /// Where the stream being watched begins within the film.
     #[serde(default)]
     offset: i64,
+    /// `ass` for the original styling, timed to the film; otherwise WebVTT,
+    /// timed to the stream.
+    format: Option<String>,
 }
 
 /// The ticket is the credential, as for the video itself.
 async fn subtitles(
     State(app): State<Shared>,
     UrlPath((ticket, number)): UrlPath<(String, usize)>,
-    Query(shift): Query<Shift>,
+    Query(wanted): Query<Wanted>,
 ) -> Reply<Response> {
     let (path, item) = app.ticketed(&ticket).await?;
     let (source, track) = match number.checked_sub(BESIDE) {
         Some(index) => (beside(&path).into_iter().nth(index).ok_or(NOT_FOUND)?.0, 0),
         None => (path, number),
     };
-    let text = extract(&app, &source, item, number, track).await?;
-    Ok((
+    // The film is read once, keeping all the styling; WebVTT is made from that.
+    let ass = extract(&app, &source, item, number, track).await?;
+    let (kind, text) = if wanted.format.as_deref() == Some("ass") {
+        let text = tokio::fs::read_to_string(&ass).await.map_err(|_| FAILED)?;
+        ("text/x-ssa; charset=utf-8", text)
+    } else {
+        let vtt = play::subtitles(&ass, 0, "webvtt").await.ok_or(FAILED)?;
+        (
+            "text/vtt; charset=utf-8",
+            shifted(&vtt, wanted.offset.max(0)),
+        )
+    };
+    Ok(served(kind, text.into_bytes()))
+}
+
+/// A font the file carries for its subtitles.
+async fn font(
+    State(app): State<Shared>,
+    UrlPath((ticket, number)): UrlPath<(String, usize)>,
+) -> Reply<Response> {
+    let (path, item) = app.ticketed(&ticket).await?;
+    let kept = kept(&app, &path, item, &format!("font{number}")).await?;
+    let lock = app.one_at_a_time(&kept);
+    let _one_reader = lock.lock().await;
+    if tokio::fs::metadata(&kept).await.is_err() {
+        let part = partial(&kept).await;
+        if !play::attachment(&path, number, &part).await
+            || tokio::fs::rename(&part, &kept).await.is_err()
+        {
+            return Err(NOT_FOUND);
+        }
+    }
+    let bytes = tokio::fs::read(&kept).await.map_err(|_| NOT_FOUND)?;
+    Ok(served("application/octet-stream", bytes))
+}
+
+fn served(kind: &'static str, bytes: Vec<u8>) -> Response {
+    (
         [
-            (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
+            (header::CONTENT_TYPE, kind),
             (header::CACHE_CONTROL, "private, no-store"),
             // The desktop client's player loads these from another origin.
             (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
         ],
-        shifted(&text, shift.offset.max(0)),
+        bytes,
     )
-        .into_response())
+        .into_response()
 }
 
 const FAILED: Failure = Failure(
@@ -168,45 +211,58 @@ const FAILED: Failure = Failure(
     "the subtitles could not be read",
 );
 
-/// Reading them means reading the whole file, so the result is kept.
-async fn extract(app: &App, path: &Path, item: i64, number: usize, track: usize) -> Reply<String> {
-    // A replaced file has another size or time, and so another name here.
+/// Where something read out of a file is kept. A replaced file has another size
+/// or time, and so another name here.
+async fn kept(app: &App, path: &Path, item: i64, what: &str) -> Reply<PathBuf> {
     let meta = tokio::fs::metadata(path).await.map_err(|_| NOT_FOUND)?;
     let changed = meta
         .modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_nanos());
-    let dir = app.transcode_dir.join("subtitles");
-    let name = format!("{item}-{number}-{}-{changed}.vtt", meta.len());
-    let kept = dir.join(&name);
-    if let Ok(text) = tokio::fs::read_to_string(&kept).await {
-        return Ok(text);
+    let name = format!("{item}-{what}-{}-{changed}", meta.len());
+    Ok(app.transcode_dir.join("subtitles").join(name))
+}
+
+/// A name to write under first, so a half-written file is never used.
+async fn partial(kept: &Path) -> PathBuf {
+    if let Some(dir) = kept.parent()
+        && let Err(e) = tokio::fs::create_dir_all(dir).await
+    {
+        eprintln!("cannot keep subtitles: {e}");
     }
-    let lock = app
-        .extracting
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .entry(name)
-        .or_default()
-        .clone();
+    kept.with_extension(crate::auth::random_hex::<8>())
+}
+
+/// Reading a track means reading the whole file, so the result is kept.
+async fn extract(app: &App, path: &Path, item: i64, number: usize, track: usize) -> Reply<PathBuf> {
+    let kept = kept(app, path, item, &format!("{number}.ass")).await?;
+    // The extension must stay `.ass`: ffmpeg reads the result back by it.
+    let kept = kept.with_file_name(format!(
+        "{}.ass",
+        kept.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    if tokio::fs::metadata(&kept).await.is_ok() {
+        return Ok(kept);
+    }
+    let lock = app.one_at_a_time(&kept);
     let _one_reader = lock.lock().await;
     let _turn = app.extractors.acquire().await.map_err(|_| FAILED)?;
     // Someone else may have read it while this waited.
-    if let Ok(text) = tokio::fs::read_to_string(&kept).await {
-        return Ok(text);
+    if tokio::fs::metadata(&kept).await.is_ok() {
+        return Ok(kept);
     }
-    let text = play::subtitles(path, track).await.ok_or(FAILED)?;
-    let part = kept.with_extension(crate::auth::random_hex::<8>());
+    let text = play::subtitles(path, track, "ass").await.ok_or(FAILED)?;
+    let part = partial(&kept).await;
     let saved = async {
-        tokio::fs::create_dir_all(&dir).await?;
         tokio::fs::write(&part, &text).await?;
         tokio::fs::rename(&part, &kept).await
     };
-    if let Err(e) = saved.await {
+    saved.await.map_err(|e| {
         eprintln!("cannot keep subtitles: {e}");
-    }
-    Ok(text)
+        FAILED
+    })?;
+    Ok(kept)
 }
 
 /// `hh:mm:ss.mmm` or `mm:ss.mmm`, in milliseconds.

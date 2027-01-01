@@ -750,8 +750,11 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
     };
     let leave = move || async move {
         save().await;
+        document::eval("window.fenrirStyled?.stop();");
         if let Some(conversion) = info().and_then(|i| i.converted) {
-            document::eval("window.hlsPlayer?.destroy(); window.hlsPlayer = null;");
+            document::eval(
+                "window.fenrirStyled?.stop(); window.hlsPlayer?.destroy(); window.hlsPlayer = null;",
+            );
             let _ = api().stop(&conversion).await;
         }
         on_back.call(());
@@ -780,13 +783,16 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
             start.set((at * 1000.0) as i64 + found.offset_ms);
         }
         if let Some(conversion) = found.converted {
-            document::eval("window.hlsPlayer?.destroy(); window.hlsPlayer = null;");
+            document::eval(
+                "window.fenrirStyled?.stop(); window.hlsPlayer?.destroy(); window.hlsPlayer = null;",
+            );
             let _ = api().stop(&conversion).await;
         }
         *round.write() += 1;
     };
     let change_subtitles = move |number: Option<usize>| async move {
         let Some(found) = info() else { return };
+        document::eval("window.fenrirStyled?.stop();");
         picked.set(Some(number));
         let track = found.subtitles.iter().find(|t| Some(t.number) == number);
         let choice = TrackChoice {
@@ -812,6 +818,14 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
         _ => None,
     };
     let subtitle = picked().unwrap_or_else(|| found.as_ref().and_then(|f| f.subtitle_track));
+    // Styled subtitles are drawn over the video, so the page, not the video, has
+    // to be what goes full screen. The desktop client shows them as plain text.
+    let styled = cfg!(target_arch = "wasm32")
+        && found.as_ref().is_some_and(|f| {
+            f.subtitles
+                .iter()
+                .any(|t| t.styled && Some(t.number) == subtitle)
+        });
 
     rsx! {
         main {
@@ -826,6 +840,13 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
             header {
                 button { class: "quiet", onclick: move |_| leave(), Svg { icon: Icon::Back } "Back" }
                 strong { "{item.title}" }
+                if styled {
+                    button {
+                        class: "quiet",
+                        onclick: move |_| { document::eval("document.querySelector('.stage')?.requestFullscreen?.();"); },
+                        "Full screen"
+                    }
+                }
                 if let Some(found) = &found {
                     // Keys pressed in a list must not also leave the player.
                     div { class: "tracks", onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
@@ -871,49 +892,68 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                     let captions = subtitle.map(|number| {
                         format!("{}/{number}?offset={}", found.subtitle_url, found.offset_ms)
                     });
+                    let fonts: Vec<String> = found
+                        .fonts
+                        .iter()
+                        .map(|n| format!("{}/fonts/{n}", found.subtitle_url))
+                        .collect();
+                    let draw = captions.as_ref().filter(|_| styled).map(|url| {
+                        format!(
+                            "window.fenrirStyled?.start({:?}, {fonts:?}, {});",
+                            format!("{url}&format=ass"),
+                            found.offset_ms as f64 / 1000.0
+                        )
+                    });
                     let url = found.url.clone();
                     rsx! {
-                        video {
-                            key: "{found.url}",
-                            id: "player",
-                            src: if !converted { "{found.url}" },
-                            controls: true,
-                            autoplay: true,
-                            // Subtitles come from the server, which the desktop client is not.
-                            crossorigin: "anonymous",
-                            // Keeps iPhone from forcing its own fullscreen player.
-                            "playsinline": "true",
-                            onmounted: move |e| {
-                                error.set(String::new());
-                                if converted {
-                                    attach(&url, at);
-                                }
-                                async move { let _ = e.data().set_focus(true).await; }
-                            },
-                            onloadedmetadata: move |_| {
-                                if at > 0.0 {
-                                    document::eval(&format!("document.getElementById('player').currentTime = {at};"));
-                                }
-                            },
-                            onpause: move |_| save(),
-                            onended: move |_| save(),
-                            onerror: move |_| {
-                                if !converted && !convert() {
-                                    convert.set(true);
-                                } else {
-                                    error.set("This device cannot play this file yet.".into());
-                                }
-                            },
-                            if let Some(src) = captions {
-                                track {
-                                    key: "{src}",
-                                    kind: "subtitles",
-                                    label: "Subtitles",
-                                    src: "{src}",
-                                    default: true,
-                                    onmounted: move |_| {
-                                        document::eval("for (const t of document.getElementById('player').textTracks) t.mode = 'showing';");
-                                    },
+                        // Made afresh with each stream: the subtitle canvas is added
+                        // inside it from outside Dioxus.
+                        div { key: "{found.url}", class: "stage",
+                            video {
+                                key: "{found.url}",
+                                id: "player",
+                                src: if !converted { "{found.url}" },
+                                controls: true,
+                                autoplay: true,
+                                // Subtitles come from the server, which the desktop client is not.
+                                crossorigin: "anonymous",
+                                "controlslist": if styled { "nofullscreen" },
+                                // Keeps iPhone from forcing its own fullscreen player.
+                                "playsinline": "true",
+                                onmounted: move |e| {
+                                    error.set(String::new());
+                                    if converted {
+                                        attach(&url, at);
+                                    }
+                                    async move { let _ = e.data().set_focus(true).await; }
+                                },
+                                onloadedmetadata: move |_| {
+                                    if at > 0.0 {
+                                        document::eval(&format!("document.getElementById('player').currentTime = {at};"));
+                                    }
+                                },
+                                onpause: move |_| save(),
+                                onended: move |_| save(),
+                                onerror: move |_| {
+                                    if !converted && !convert() {
+                                        convert.set(true);
+                                    } else {
+                                        error.set("This device cannot play this file yet.".into());
+                                    }
+                                },
+                                if let Some(src) = captions {
+                                    track {
+                                        key: "{src}",
+                                        kind: "subtitles",
+                                        label: "Subtitles",
+                                        src: "{src}",
+                                        default: !styled,
+                                        onmounted: move |_| {
+                                            document::eval(draw.as_deref().unwrap_or(
+                                                "window.fenrirStyled?.stop(); for (const t of document.getElementById('player').textTracks) t.mode = 'showing';",
+                                            ));
+                                        },
+                                    }
                                 }
                             }
                         }

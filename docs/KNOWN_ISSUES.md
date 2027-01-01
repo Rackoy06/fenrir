@@ -10,8 +10,12 @@
   that will not open are repackaged, picture untouched. No video transcoding.
 - Subtitles: text tracks inside the file, and `.srt`, `.ass`, `.ssa` or `.vtt`
   files beside it with the same name (`Film.en.srt`). Files must be UTF-8.
-  ASS shows as plain text without its styling; picture subtitles (PGS, DVD)
-  and subtitles in a separate folder are not offered. Turning them on reads the whole file, so a large film takes a while
+  Picture subtitles (PGS, DVD) and subtitles in a separate folder are not
+  offered.
+- Styled (ASS) subtitles keep their look in web browsers only. They show as
+  plain text in the Windows client, on iPhone, and if the video itself rather
+  than Fenrir's **Full screen** button goes full screen. A font that is not
+  inside the file is replaced, and Japanese or Chinese text then may not show. Turning them on reads the whole file, so a large film takes a while
   the first time, and they are read again after a server restart.
 - A conversion starts ten seconds before the resume point and its timeline grows as
   it goes. It uses disk space up to about the size of the film, in

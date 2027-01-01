@@ -103,6 +103,16 @@ impl App {
         self.busy.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// A lock shared by everyone after the same extracted file.
+    pub(crate) fn one_at_a_time(&self, file: &std::path::Path) -> Arc<tokio::sync::Mutex<()>> {
+        self.extracting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry(file.to_string_lossy().into_owned())
+            .or_default()
+            .clone()
+    }
+
     /// The file a stream ticket stands for, and its item.
     pub(crate) async fn ticketed(&self, token: &str) -> Reply<(PathBuf, i64)> {
         let (session, item_id) = self
@@ -1369,6 +1379,7 @@ async fn start_playing(
         audio_track: probe.as_ref().map_or(0, |p| p.audio_track),
         subtitle_track,
         subtitle_url: ticket.replacen("/api/stream/", "/api/subtitles/", 1),
+        fonts: probe.as_ref().map_or_else(Vec::new, |p| p.fonts.clone()),
     };
     if !converting {
         eprintln!("play: {what}; sent as it is; examined in {examined:.1}s");

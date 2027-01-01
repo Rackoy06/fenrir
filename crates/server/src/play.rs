@@ -26,7 +26,12 @@ pub struct Probe {
     audio_formats: Vec<(Option<String>, i64)>,
     /// Those made of text.
     pub subtitle_tracks: Vec<Track>,
+    /// Which of the attached files are fonts.
+    pub fonts: Vec<usize>,
 }
+
+/// More than any release carries; a limit on what one file can ask for.
+const MAX_FONTS: usize = 60;
 
 const TEXT_SUBTITLES: &[&str] = &["subrip", "ass", "ssa", "mov_text", "webvtt", "text"];
 
@@ -100,6 +105,16 @@ fn parse(json: &[u8]) -> Option<Probe> {
         title: s["tags"]["title"].as_str().unwrap_or_default().to_owned(),
         default: s["disposition"]["default"] == 1,
         forced: s["disposition"]["forced"] == 1,
+        styled: matches!(name(s).as_deref(), Some("ass" | "ssa")),
+    };
+    let is_font = |s: &serde_json::Value| {
+        let tag = |key: &str| s["tags"][key].as_str().unwrap_or_default().to_lowercase();
+        let (kind, file) = (tag("mimetype"), tag("filename"));
+        kind.contains("font")
+            || kind.contains("opentype")
+            || [".ttf", ".otf", ".ttc", ".woff", ".woff2"]
+                .iter()
+                .any(|end| file.ends_with(end))
     };
     Some(Probe {
         audio_tracks: of("audio").enumerate().map(|(n, s)| track(n, s)).collect(),
@@ -110,6 +125,12 @@ fn parse(json: &[u8]) -> Option<Probe> {
             .enumerate()
             .filter(|(_, s)| name(s).is_some_and(|c| TEXT_SUBTITLES.contains(&c.as_str())))
             .map(|(n, s)| track(n, s))
+            .collect(),
+        fonts: of("attachment")
+            .enumerate()
+            .filter(|(_, s)| is_font(s))
+            .map(|(n, _)| n)
+            .take(MAX_FONTS)
             .collect(),
         duration_ms: (seconds * 1000.0) as i64,
         video: video.and_then(name),
@@ -125,7 +146,7 @@ pub async fn probe(path: &Path) -> Option<Probe> {
         .args(["-v", "error", "-protocol_whitelist", "file"])
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=default,forced,attached_pic",
+            "format=duration:stream=codec_type,codec_name,channels:stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,attached_pic",
         ])
         .args(["-of", "json"])
         .arg(path)
@@ -139,15 +160,16 @@ pub async fn probe(path: &Path) -> Option<Probe> {
     output.status.success().then(|| parse(&output.stdout))?
 }
 
-/// A text subtitle track as WebVTT. Styling from ASS is not carried over.
-pub async fn subtitles(path: &Path, number: usize) -> Option<String> {
+/// A text subtitle track in `format`: `ass`, which keeps its styling, or
+/// `webvtt`.
+pub async fn subtitles(path: &Path, number: usize, format: &str) -> Option<String> {
     let run = Command::new(program("FENRIR_FFMPEG", "ffmpeg"))
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(["-protocol_whitelist", "file", "-i"])
         .arg(path)
         .arg("-map")
         .arg(format!("0:s:{number}"))
-        .args(["-f", "webvtt", "pipe:1"])
+        .args(["-f", format, "pipe:1"])
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -159,6 +181,24 @@ pub async fn subtitles(path: &Path, number: usize) -> Option<String> {
         .status
         .success()
         .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Writes one attached file to `out`. The name inside the video is never used.
+pub async fn attachment(path: &Path, number: usize, out: &Path) -> bool {
+    let run = Command::new(program("FENRIR_FFMPEG", "ffmpeg"))
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
+        .args(["-protocol_whitelist", "file"])
+        .arg(format!("-dump_attachment:t:{number}"))
+        .arg(out)
+        .arg("-i")
+        .arg(path)
+        .args(["-t", "0", "-f", "null", "-"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    // The exit code is not telling: what matters is whether the file appeared.
+    let _ = tokio::time::timeout(Duration::from_secs(120), run).await;
+    tokio::fs::metadata(out).await.is_ok_and(|m| m.len() > 0)
 }
 
 /// One running (or finished) conversion. Dropping it stops ffmpeg and removes

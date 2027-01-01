@@ -222,6 +222,13 @@ async function conversion(page) {
   await subtitles.selectOption({ label: "English" });
   await page.waitForFunction(() => document.getElementById("player").textTracks[0]?.cues?.length > 0, null, { timeout: 30000 });
   ok("tracks: subtitles can be turned on", (await cues()) === "Hello there");
+  // Styled subtitles are drawn on a canvas over the video, with the film's font.
+  await page.waitForFunction(() => [...document.querySelectorAll(".libassjs-canvas")].some((c) => c.width && c.getContext("2d").getImageData(0, 0, c.width, c.height).data.some((v, i) => i % 4 === 3 && v > 0)), null, { timeout: 30000 });
+  ok("tracks: styled subtitles are drawn", await page.evaluate(() => document.getElementById("player").textTracks[0].mode === "hidden"));
+  ok("tracks: the film's fonts are served", await page.evaluate(async () => {
+    const font = performance.getEntriesByType("resource").length && (await (await fetch(document.querySelector("track").src.replace(/\/\d+\?.*$/, "/fonts/0"))).arrayBuffer());
+    return font.byteLength > 1000;
+  }));
   const restarted = page.waitForResponse((r) => r.url().endsWith("/play") && r.ok());
   await page.getByLabel("Audio").selectOption({ label: "Japanese" });
   await restarted;

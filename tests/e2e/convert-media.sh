@@ -4,15 +4,19 @@
 set -euo pipefail
 mkdir -p "$1"
 subs="$(mktemp --suffix=.srt)"
+styled="$(mktemp --suffix=.ass)"
+font="$(cd "$(dirname "$0")/../.." && pwd)/crates/ui/web/octopus/default.woff2"
 printf '1\n00:00:00,000 --> 00:00:29,000\nHello there\n' > "$subs"
+"${FENRIR_FFMPEG:-ffmpeg}" -loglevel error -y -i "$subs" "$styled"
+command -v cygpath >/dev/null && font="$(cygpath -m "$font")"
 "${FENRIR_FFMPEG:-ffmpeg}" -loglevel error -y \
   -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine=frequency=440 \
-  -f lavfi -i sine=frequency=880 -i "$subs" -t 30 \
+  -f lavfi -i sine=frequency=880 -i "$styled" -t 30 \
   -map 0:v -map 1:a -map 2:a -map 3:s \
-  -c:v libx264 -pix_fmt yuv420p -g 50 -c:a ac3 -c:s srt \
+  -c:v libx264 -pix_fmt yuv420p -g 50 -c:a ac3 -c:s ass -attach "$font" -metadata:s:t mimetype=font/woff2 \
   -metadata:s:a:0 language=eng -metadata:s:a:1 language=jpn -metadata:s:s:0 language=eng \
   -disposition:a:0 default -disposition:a:1 0 -disposition:s:0 0 \
   "$1/Surround Film.mkv"
 # A separate file beside the film is offered too.
 cp "$subs" "$1/Surround Film.fr.srt"
-rm -f "$subs"
+rm -f "$subs" "$styled"

@@ -286,6 +286,9 @@ pub struct Track {
     pub default: bool,
     /// Only signs and foreign speech.
     pub forced: bool,
+    /// Subtitles with their own fonts and placing (ASS).
+    #[serde(default)]
+    pub styled: bool,
 }
 
 /// A track described in a way that carries from one episode to the next.
@@ -322,6 +325,9 @@ pub struct PlayInfo {
     pub subtitle_track: Option<usize>,
     /// A subtitle track's number goes on the end.
     pub subtitle_url: String,
+    /// Fonts inside the file, for styled subtitles: `subtitle_url/fonts/{n}`.
+    #[serde(default)]
+    pub fonts: Vec<usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
