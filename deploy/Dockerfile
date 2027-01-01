@@ -17,7 +17,8 @@ FROM debian:trixie-slim
 LABEL org.opencontainers.image.source=https://github.com/Rackoy06/fenrir
 # FFmpeg converts what the viewer's device cannot play. The drivers let it use
 # Intel or AMD graphics when /dev/dri is passed to the container.
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates intel-media-va-driver mesa-va-drivers && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates mesa-va-drivers \
+    $([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver) && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/fenrir-server /usr/local/bin/
 COPY --from=build /web /usr/share/fenrir/web
 COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/fenrir-entrypoint

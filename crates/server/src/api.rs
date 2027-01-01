@@ -1,5 +1,6 @@
 //! HTTP routes. Every handler that exposes media checks the caller's library access.
 
+use crate::encoder::Encoder;
 use crate::{appearance, subtitles};
 use crate::{auth, metadata, play, scan, shoko, tmdb};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
@@ -38,6 +39,9 @@ pub struct App {
     hashing: Arc<tokio::sync::Semaphore>,
     /// Conversions in progress, by their unguessable id.
     conversions: Mutex<HashMap<String, play::Conversion>>,
+    /// Viewers whose conversion is still starting; they count against the limit.
+    starting: Mutex<Vec<i64>>,
+    looking_ahead: tokio::sync::Semaphore,
     /// Where converted files are written.
     pub(crate) transcode_dir: PathBuf,
     /// Subtitle files being read, so each is read once however many ask.
@@ -76,6 +80,8 @@ impl App {
             scanning: Default::default(),
             busy: Default::default(),
             conversions: Default::default(),
+            starting: Default::default(),
+            looking_ahead: tokio::sync::Semaphore::new(1),
             transcode_dir,
             extracting: Default::default(),
             extractors: tokio::sync::Semaphore::new(2),
@@ -135,6 +141,13 @@ impl App {
         if let Some(found) = lock().get(&key) {
             return Some(found.clone());
         }
+        // Opening a page and pressing Play at once must not examine it twice.
+        let examining =
+            self.one_at_a_time(std::path::Path::new(&format!("probe:{}", path.display())));
+        let _examining = examining.lock().await;
+        if let Some(found) = lock().get(&key) {
+            return Some(found.clone());
+        }
         let found = play::probe(path).await?;
         let mut probes = lock();
         if probes.len() >= 2000 {
@@ -148,6 +161,10 @@ impl App {
     pub(crate) fn look_ahead(self: &Arc<Self>, session: String, item: i64) {
         let app = self.clone();
         tokio::spawn(async move {
+            // Only a head start: skipped while another is under way.
+            let Ok(_turn) = app.looking_ahead.try_acquire() else {
+                return;
+            };
             if let Ok(path) = media_path(&app, &session, item).await {
                 app.probe(&path).await;
             }
@@ -1371,6 +1388,53 @@ async fn media_path(app: &App, session: &str, item_id: i64) -> Reply<PathBuf> {
 const REWIND_MS: i64 = 10_000;
 const MAX_CONVERSIONS: usize = 3;
 
+/// A place among the conversions, held until this one has started or failed.
+struct Starting<'a> {
+    app: &'a App,
+    user: i64,
+}
+
+impl<'a> Starting<'a> {
+    fn claim(app: &'a App, user: i64) -> Reply<Self> {
+        let mut running = app.conversions();
+        // One per viewer: starting another ends the last.
+        running.retain(|_, c| c.user_id != user && c.used.elapsed() < play::IDLE);
+        let mut starting = app.starting.lock().unwrap_or_else(|e| e.into_inner());
+        if running.len() + starting.len() >= MAX_CONVERSIONS {
+            return Err(Failure(
+                StatusCode::TOO_MANY_REQUESTS,
+                "the server is already converting for other viewers",
+            ));
+        }
+        starting.push(user);
+        Ok(Self { app, user })
+    }
+}
+
+impl Drop for Starting<'_> {
+    fn drop(&mut self) {
+        let mut starting = self.app.starting.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = starting.iter().position(|id| *id == self.user) {
+            starting.swap_remove(at);
+        }
+    }
+}
+
+/// The ways to convert a picture, best first. HDR is brought down properly by
+/// either before any way that leaves its colours wrong.
+async fn conversions_of_the_picture(hdr: bool) -> Vec<Option<(Encoder, bool)>> {
+    let best = crate::encoder::best().await;
+    let mut ways = vec![best];
+    if ways[0] != Encoder::Software {
+        ways.push(Encoder::Software);
+    }
+    let tones: &[bool] = if hdr { &[true, false] } else { &[false] };
+    tones
+        .iter()
+        .flat_map(|tone| ways.iter().map(move |way| Some((way.clone(), *tone))))
+        .collect()
+}
+
 async fn start_playing(
     State(app): State<Shared>,
     user: User,
@@ -1461,38 +1525,31 @@ async fn start_playing(
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
         "the server cannot convert this file",
     ))?;
-    {
-        let mut running = app.conversions();
-        // One per viewer: starting another ends the last.
-        running.retain(|_, c| c.user_id != user.id && c.used.elapsed() < play::IDLE);
-        if running.len() >= MAX_CONVERSIONS {
-            return Err(Failure(
-                StatusCode::TOO_MANY_REQUESTS,
-                "the server is already converting for other viewers",
-            ));
-        }
-    }
+    // One start at a time for each viewer, and a place held while it starts.
+    let turn = app.one_at_a_time(std::path::Path::new(&format!("play:{}", user.id)));
+    let _turn = turn.lock().await;
+    let _place = Starting::claim(&app, user.id)?;
     let offset_ms = (body.start_ms - REWIND_MS).max(0);
-    let token = auth::random_hex::<32>();
-    // Failing with the graphics hardware or the colour conversion, try again
-    // more plainly before giving up.
-    let mut attempts = Vec::new();
-    if picture {
-        let best = crate::encoder::best().await;
-        if probe.hdr {
-            attempts.push(Some((best.clone(), true)));
-        }
-        if best != crate::encoder::Encoder::Software {
-            attempts.push(Some((best, false)));
-        }
-        attempts.push(Some((crate::encoder::Encoder::Software, false)));
-    } else {
-        attempts.push(None);
-    }
+    let mut attempts = match picture {
+        true => conversions_of_the_picture(probe.hdr).await,
+        false => vec![None],
+    };
+    // If repackaging fails, converting the picture may still work.
+    let mut last_resort = !picture && probe.video.is_some();
     let converting_from = Instant::now();
     let mut started = None;
     let mut encoder = None;
-    for attempt in attempts {
+    let mut token = String::new();
+    while started.is_none() {
+        if attempts.is_empty() {
+            if !std::mem::take(&mut last_resort) {
+                break;
+            }
+            attempts = conversions_of_the_picture(probe.hdr).await;
+        }
+        let attempt = attempts.remove(0);
+        // A folder of its own, as a failed attempt is still being cleared away.
+        token = auth::random_hex::<32>();
         started = play::start(
             &path,
             app.transcode_dir.join(&token),
@@ -1506,10 +1563,10 @@ async fn start_playing(
                 .map(|(encoder, tonemap)| (encoder, *tonemap)),
         )
         .await;
-        encoder = attempt.map(|(encoder, _)| encoder);
-        if started.is_some() {
-            break;
+        if started.is_some() && probe.hdr && attempt.as_ref().is_some_and(|(_, tone)| !tone) {
+            eprintln!("play: HDR could not be tone-mapped; colours will look washed out");
         }
+        encoder = attempt.map(|(encoder, _)| encoder);
     }
     eprintln!(
         "play: {what}; converted{}; examined in {examined:.1}s; first piece {} after {:.1}s",
