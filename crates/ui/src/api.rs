@@ -64,7 +64,7 @@ impl Api {
         self.json(Method::GET, "/api/status", None::<&()>).await
     }
 
-    pub async fn setup(&self, body: &SetupRequest) -> Result<Session, String> {
+    pub async fn setup(&self, body: &Credentials) -> Result<Session, String> {
         self.json(Method::POST, "/api/setup", Some(body)).await
     }
 

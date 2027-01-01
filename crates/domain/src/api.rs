@@ -14,14 +14,6 @@ pub struct Credentials {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SetupRequest {
-    /// One-time code printed in the server log.
-    pub setup_code: String,
-    pub username: String,
-    pub password: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Session {
     pub token: String,
     pub username: String,

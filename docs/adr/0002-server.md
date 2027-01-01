@@ -10,7 +10,9 @@ Status: proposed, awaiting independent review.
 - Passwords: Argon2id. Session tokens: 256 random bits, stored only as SHA-256.
 - TLS: terminate at a reverse proxy first; built-in TLS comes with remote access.
 - Default bind 127.0.0.1:8940 natively; the container sets 0.0.0.0.
-  First-run setup needs a one-time code printed to the server log.
+  First-run setup has no code: the first account created is the administrator
+  (owner decision, 2027-01-01; server logs were too awkward to dig a code out
+  of). Until then, anyone who can reach the port can claim the server.
 
 ## Added after independent review
 Done in Phase 1 unless marked later:
@@ -19,8 +21,8 @@ Done in Phase 1 unless marked later:
   segment request.
 - Media URLs use short-lived, item-scoped tickets; API calls use bearer tokens.
   No cookies, so no CSRF surface. Revisit if cookies are introduced.
-- Failed logins and setup attempts are rate limited.
-- Later: expiring setup code, device session list and revocation, per-user
+- Failed logins are rate limited.
+- Later: device session list and revocation, per-user
   library grants, trusted-proxy list, race-safe root-relative file opening,
   FFmpeg protocol allow-list and job limits, backup/restore verification.
 - Remote access is HTTPS only.

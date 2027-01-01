@@ -5,7 +5,7 @@ in its target setting. Anything not listed is not started.
 
 | Feature | State |
 |---|---|
-| First-run setup code, Argon2id login, login limiting, logout | Verified (unit/API tests) |
+| First account becomes admin, Argon2id login, login limiting, logout | Verified (unit/API tests) |
 | Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |
 | Direct file streaming with ranges and revocable tickets | Verified |

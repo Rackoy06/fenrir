@@ -20,15 +20,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     std::fs::create_dir_all(&data)?;
-    let setup_code = auth::random_hex::<8>();
-    let app = api::App::new(db::open(&data.join("fenrir.db"))?, setup_code.clone());
+    let app = api::App::new(db::open(&data.join("fenrir.db"))?);
 
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .map_err(|e| format!("cannot listen on {bind}: {e}. Set FENRIR_BIND to a free address."))?;
     println!("Fenrir Media Server listening on http://{bind}");
     if app.needs_setup() {
-        println!("First-run setup code: {setup_code}");
+        println!("No account yet: the first one created becomes the administrator.");
     }
     axum::serve(listener, api::router(app, web))
         .with_graceful_shutdown(shutdown())

@@ -54,7 +54,6 @@ fn SignIn(session: Signal<Option<(Api, Session)>>) -> Element {
     let mut server = use_signal(default_server);
     let mut username = use_signal(String::new);
     let mut password = use_signal(String::new);
-    let mut code = use_signal(String::new);
     let mut error = use_signal(String::new);
     let status = use_resource(move || async move {
         Api {
@@ -73,8 +72,7 @@ fn SignIn(session: Signal<Option<(Api, Session)>>) -> Element {
             token: String::new(),
         };
         let result = if needs_setup {
-            api.setup(&SetupRequest {
-                setup_code: code().trim().into(),
+            api.setup(&Credentials {
                 username: username(),
                 password: password(),
             })
@@ -103,9 +101,6 @@ fn SignIn(session: Signal<Option<(Api, Session)>>) -> Element {
             form { onsubmit: submit,
                 if cfg!(not(target_arch = "wasm32")) {
                     label { "Server" input { value: "{server}", onchange: move |e| server.set(e.value()) } }
-                }
-                if needs_setup {
-                    label { "Setup code (from the server log)" input { value: "{code}", oninput: move |e| code.set(e.value()) } }
                 }
                 label { "Username" input { value: "{username}", autocomplete: "username", oninput: move |e| username.set(e.value()) } }
                 label { "Password" input { r#type: "password", value: "{password}", oninput: move |e| password.set(e.value()) } }

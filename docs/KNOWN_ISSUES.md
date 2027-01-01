@@ -2,6 +2,8 @@
 
 - Docker image (x86-64 only) tested only in CI, not on TrueNAS or Unraid.
 - No TLS. Use on a trusted LAN only.
+- A new server belongs to whoever creates the first account. Sign up as soon as
+  it starts.
 - No transcoding, remux, probing, subtitles or audio track selection. Playback
   is whatever the WebView's `<video>` can decode; many MKV/HEVC/ASS files fail.
 - Native playback engines (libmpv, Media3, AVPlayer) not started.

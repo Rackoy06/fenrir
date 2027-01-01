@@ -9,27 +9,20 @@ Two separate products:
 
 ## NAS: use the published image
 CI publishes `ghcr.io/rackoy06/fenrir-server` (x86-64) after the tests pass.
-Nothing is compiled on the NAS. Once the package is public (package settings on
-GitHub, Change visibility) no sign-in is needed: start at step 3.
+Nothing is compiled on the NAS, and no sign-in is needed to download it.
 
-While it is still private:
-1. On GitHub: Settings, Developer settings, Personal access tokens, **Tokens
-   (classic)**. Create one with only `read:packages` and an expiry date.
-2. On the NAS: `sudo docker login ghcr.io -u Rackoy06`, pasting the token at the
-   password prompt.
-
-Then:
-3. Make a folder for Fenrir containing [compose.nas.yaml](../deploy/compose.nas.yaml)
+1. Make a folder for Fenrir containing [compose.nas.yaml](../deploy/compose.nas.yaml)
    as `compose.yaml`.
-4. Put `MEDIA_PATH=` and `FENRIR_BIND_IP=` (the NAS LAN address) in a `.env`
+2. Put `MEDIA_PATH=` and `FENRIR_BIND_IP=` (the NAS LAN address) in a `.env`
    file beside it, then `sudo docker compose up -d`.
-5. `sudo docker logs fenrir` shows the setup code. Open `http://<NAS address>:8940`.
+3. Open `http://<NAS address>:8940` straight away and create your account: the
+   first account created is the administrator.
 
 Update with `sudo docker compose pull && sudo docker compose up -d`.
 
 ## Build from source with Docker Compose
 1. `MEDIA_PATH=/mnt/tank/media FENRIR_BIND_IP=192.168.x.y docker compose -f deploy/compose.yaml up -d --build`
-2. Read the setup code with `docker logs fenrir`, then open port 8940.
+2. Open port 8940 and create the administrator account.
 3. Add a library with a path **inside the container**, for example `/media/anime`.
 
 `PUID`/`PGID` default to 568 (TrueNAS `apps`), as in a linuxserver-style Plex

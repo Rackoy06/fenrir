@@ -52,7 +52,7 @@ jobs:
       - name: Browse and play against the container
         working-directory: tests/e2e
         run: |
-          SETUP_CODE="$(docker logs fenrir 2>&1 | sed -n 's/.*setup code: //p')" MEDIA=/media node run.js
+          MEDIA=/media node run.js
       - name: State survives a restart
         run: |
           docker compose -f deploy/compose.yaml restart

@@ -16,7 +16,7 @@ struct Server {
 
 fn server() -> Server {
     let data = tempfile::tempdir().unwrap();
-    let app = api::App::new(db::open(&data.path().join("t.db")).unwrap(), "code".into());
+    let app = api::App::new(db::open(&data.path().join("t.db")).unwrap());
     Server {
         router: api::router(app, None),
         _data: data,
@@ -75,7 +75,7 @@ impl Server {
                 "POST",
                 "/api/setup",
                 "",
-                json!({"setup_code": "code", "username": "admin", "password": "correct horse"}),
+                json!({"username": "admin", "password": "correct horse"}),
             )
             .await;
         assert_eq!(status, StatusCode::OK);
@@ -121,20 +121,14 @@ impl Server {
 }
 
 #[tokio::test]
-async fn setup_needs_the_code_and_happens_once() {
+async fn first_account_is_the_admin_and_setup_happens_once() {
     let s = server();
-    let body =
-        |code: &str| json!({"setup_code": code, "username": "a", "password": "long enough pw"});
+    let body = |name: &str| json!({"username": name, "password": "long enough pw"});
+    let (status, session) = s.call("POST", "/api/setup", "", body("a")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(session["is_admin"], true);
     assert_eq!(
-        s.call("POST", "/api/setup", "", body("nope")).await.0,
-        StatusCode::UNAUTHORIZED
-    );
-    assert_eq!(
-        s.call("POST", "/api/setup", "", body("code")).await.0,
-        StatusCode::OK
-    );
-    assert_eq!(
-        s.call("POST", "/api/setup", "", body("code")).await.0,
+        s.call("POST", "/api/setup", "", body("b")).await.0,
         StatusCode::CONFLICT
     );
 }

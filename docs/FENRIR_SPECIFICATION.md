@@ -1258,3 +1258,8 @@ platform-neutral appearance and layout schema in the client core, applied by
 both web and native renderers; validation on import; optional per-platform
 overrides; layouts that keep remote-control focus usable on TVs. Arbitrary CSS
 can only be an optional extra for web renderers.
+
+## Addendum, 2027-01-01 (owner): first-run setup
+
+No setup code and no reading server logs. The first account created on a new
+server is its administrator.

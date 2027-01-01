@@ -13,6 +13,5 @@ FENRIR_DATA="$WORK/config" FENRIR_BIND=127.0.0.1:8947 FENRIR_WEB_DIR="$WEB" \
   "$TARGET/release/fenrir-server.exe" >"$WORK/server.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER' EXIT
-for _ in $(seq 50); do grep -q 'setup code' "$WORK/server.log" && break; sleep 0.1; done
-BASE=http://127.0.0.1:8947 MEDIA="$WORK/media" DESKTOP_EXE="$TARGET/debug/fenrir.exe" \
-  SETUP_CODE="$(sed -n 's/.*setup code: //p' "$WORK/server.log" | tr -d '\r')" node run.js
+for _ in $(seq 50); do grep -q 'listening on' "$WORK/server.log" && break; sleep 0.1; done
+BASE=http://127.0.0.1:8947 MEDIA="$WORK/media" DESKTOP_EXE="$TARGET/debug/fenrir.exe" node run.js

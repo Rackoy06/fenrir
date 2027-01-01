@@ -32,7 +32,6 @@ pub struct App {
     scanning: tokio::sync::Mutex<()>,
     /// Argon2 is deliberately expensive, so only a few may run at once.
     hashing: Arc<tokio::sync::Semaphore>,
-    setup_code: String,
     /// Compared against when a username does not exist, to level response times.
     dummy_hash: String,
 }
@@ -40,14 +39,13 @@ pub struct App {
 pub type Shared = Arc<App>;
 
 impl App {
-    pub fn new(db: Connection, setup_code: String) -> Shared {
+    pub fn new(db: Connection) -> Shared {
         Arc::new(App {
             db: Mutex::new(db),
             attempts: Default::default(),
             tickets: Default::default(),
             scanning: Default::default(),
             hashing: Arc::new(tokio::sync::Semaphore::new(2)),
-            setup_code,
             dummy_hash: auth::hash_password(&auth::random_hex::<16>()).expect("hashing works"),
         })
     }
@@ -280,13 +278,9 @@ async fn status(State(app): State<Shared>) -> Json<Status> {
     })
 }
 
-async fn setup(State(app): State<Shared>, Json(body): Json<SetupRequest>) -> Reply<Json<Session>> {
+async fn setup(State(app): State<Shared>, Json(body): Json<Credentials>) -> Reply<Json<Session>> {
     if !app.needs_setup() {
         return Err(Failure(StatusCode::CONFLICT, "setup is already complete"));
-    }
-    throttle(&app, "//setup")?;
-    if auth::digest(&body.setup_code) != auth::digest(&app.setup_code) {
-        return Err(Failure(StatusCode::UNAUTHORIZED, "wrong setup code"));
     }
     validate(&body.username, &body.password)?;
     let password_hash = hash(&app, body.password).await?;

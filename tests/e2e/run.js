@@ -1,14 +1,13 @@
 // Drives clients against an already running server.
 //   BASE        server address
 //   PHASE       "first" (fresh server) or "restarted" (same config, after a restart)
-//   SETUP_CODE  code from the server log (first phase)
 //   MEDIA       media folder as the server sees it (first phase)
 //   DESKTOP_EXE optional desktop client to test (Windows)
 const { chromium, devices } = require("playwright-core");
 const { spawn } = require("child_process");
 const fs = require("fs"), path = require("path");
 
-const { BASE = "http://127.0.0.1:8940", PHASE = "first", SETUP_CODE, MEDIA, DESKTOP_EXE } = process.env;
+const { BASE = "http://127.0.0.1:8940", PHASE = "first", MEDIA, DESKTOP_EXE } = process.env;
 const shots = path.join(__dirname, "screenshots");
 const credentials = { username: "admin", password: "synthetic-test-pw" };
 const ok = (name, condition) => {
@@ -66,7 +65,6 @@ async function browser_(browser) {
     ok("restart: watch progress persisted", (await page.locator(".tile em").count()) === 1);
     return;
   }
-  await page.getByLabel(/Setup code/).fill(SETUP_CODE);
   await signIn(page);
   await page.getByPlaceholder("Media folder on the server").fill(MEDIA);
   await page.getByRole("button", { name: "Add library" }).click();
