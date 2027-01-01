@@ -13,4 +13,6 @@ printf '1\n00:00:00,000 --> 00:00:29,000\nHello there\n' > "$subs"
   -metadata:s:a:0 language=eng -metadata:s:a:1 language=jpn -metadata:s:s:0 language=eng \
   -disposition:a:0 default -disposition:a:1 0 -disposition:s:0 0 \
   "$1/Surround Film.mkv"
+# A separate file beside the film is offered too.
+cp "$subs" "$1/Surround Film.fr.srt"
 rm -f "$subs"

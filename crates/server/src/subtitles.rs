@@ -11,6 +11,63 @@ use axum::{Json, Router};
 use fenrir_domain::api::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
+use std::path::{Path, PathBuf};
+
+/// Numbers from here on are files beside the video, not tracks inside it.
+const BESIDE: usize = 1000;
+
+/// Subtitle files next to a video and named after it, such as
+/// `Film.en.forced.srt` beside `Film.mkv`.
+pub fn beside(video: &Path) -> Vec<(PathBuf, Track)> {
+    let (Some(folder), Some(stem)) = (video.parent(), video.file_stem()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}.", stem.to_string_lossy());
+    let mut found: Vec<(PathBuf, String)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.ok()?.path();
+            let rest = path
+                .file_name()?
+                .to_str()?
+                .strip_prefix(&prefix)?
+                .to_owned();
+            let kind = path.extension()?.to_str()?.to_ascii_lowercase();
+            // A link must not lead anywhere else on the server.
+            let here = std::fs::canonicalize(&path).is_ok_and(|p| p.parent() == Some(folder));
+            (here && matches!(kind.as_str(), "srt" | "ass" | "ssa" | "vtt")).then_some((path, rest))
+        })
+        .collect();
+    found.sort();
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(index, (path, rest))| {
+            let mut words: Vec<&str> = rest.split('.').collect();
+            words.pop();
+            let language = match words.first() {
+                Some(code) if matches!(code.len(), 2 | 3) && *code != "sdh" => {
+                    words.remove(0).to_ascii_lowercase()
+                }
+                _ => String::new(),
+            };
+            let track = Track {
+                number: BESIDE + index,
+                language,
+                title: words
+                    .iter()
+                    .filter(|w| !w.eq_ignore_ascii_case("forced"))
+                    .copied()
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                default: false,
+                forced: words.iter().any(|w| w.eq_ignore_ascii_case("forced")),
+            };
+            (path, track)
+        })
+        .collect()
+}
 
 pub fn routes() -> Router<Shared> {
     Router::new()
@@ -89,7 +146,11 @@ async fn subtitles(
     Query(shift): Query<Shift>,
 ) -> Reply<Response> {
     let (path, item) = app.ticketed(&ticket).await?;
-    let text = extract(&app, &path, item, number).await?;
+    let (source, track) = match number.checked_sub(BESIDE) {
+        Some(index) => (beside(&path).into_iter().nth(index).ok_or(NOT_FOUND)?.0, 0),
+        None => (path, number),
+    };
+    let text = extract(&app, &source, item, number, track).await?;
     Ok((
         [
             (header::CONTENT_TYPE, "text/vtt; charset=utf-8"),
@@ -108,7 +169,7 @@ const FAILED: Failure = Failure(
 );
 
 /// Reading them means reading the whole file, so the result is kept.
-async fn extract(app: &App, path: &std::path::Path, item: i64, number: usize) -> Reply<String> {
+async fn extract(app: &App, path: &Path, item: i64, number: usize, track: usize) -> Reply<String> {
     // A replaced file has another size or time, and so another name here.
     let meta = tokio::fs::metadata(path).await.map_err(|_| NOT_FOUND)?;
     let changed = meta
@@ -135,7 +196,7 @@ async fn extract(app: &App, path: &std::path::Path, item: i64, number: usize) ->
     if let Ok(text) = tokio::fs::read_to_string(&kept).await {
         return Ok(text);
     }
-    let text = play::subtitles(path, number).await.ok_or(FAILED)?;
+    let text = play::subtitles(path, track).await.ok_or(FAILED)?;
     let part = kept.with_extension(crate::auth::random_hex::<8>());
     let saved = async {
         tokio::fs::create_dir_all(&dir).await?;
@@ -203,6 +264,33 @@ fn shifted(vtt: &str, offset: i64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_beside_the_video_are_offered() {
+        let dir = std::env::temp_dir().join(format!("fenrir-subs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dir = std::fs::canonicalize(dir).unwrap();
+        for name in [
+            "Film.mkv",
+            "Film.en.forced.srt",
+            "Film.srt",
+            "Film 2.srt",
+            "Film.en.nfo",
+        ] {
+            std::fs::write(dir.join(name), "x").unwrap();
+        }
+        let found: Vec<Track> = beside(&dir.join("Film.mkv"))
+            .into_iter()
+            .map(|(_, t)| t)
+            .collect();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found.len(), 2);
+        assert_eq!((found[0].language.as_str(), found[0].forced), ("en", true));
+        assert_eq!(
+            (found[1].number, found[1].language.as_str()),
+            (BESIDE + 1, "")
+        );
+    }
 
     #[test]
     fn cues_move_with_the_start_of_the_stream() {

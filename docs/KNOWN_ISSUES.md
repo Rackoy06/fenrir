@@ -8,9 +8,10 @@
   it starts.
 - Sound a browser cannot play (AC3, DTS, TrueHD) is converted to AAC and files
   that will not open are repackaged, picture untouched. No video transcoding.
-- Subtitles: only text tracks inside the file. ASS shows as plain text without
-  its styling; picture subtitles (PGS, DVD) and separate `.srt` files are not
-  offered. Turning them on reads the whole file, so a large film takes a while
+- Subtitles: text tracks inside the file, and `.srt`, `.ass`, `.ssa` or `.vtt`
+  files beside it with the same name (`Film.en.srt`). Files must be UTF-8.
+  ASS shows as plain text without its styling; picture subtitles (PGS, DVD)
+  and subtitles in a separate folder are not offered. Turning them on reads the whole file, so a large film takes a while
   the first time, and they are read again after a server restart.
 - A conversion starts ten seconds before the resume point and its timeline grows as
   it goes. It uses disk space up to about the size of the film, in

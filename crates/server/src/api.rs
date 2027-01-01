@@ -1314,6 +1314,14 @@ async fn start_playing(
     // The sound and subtitles this viewer picked before, if this file has them.
     let wanted = subtitles::chosen(&app.db(), user.id, id)?;
     let default_audio = probe.as_ref().map_or(0, |p| p.audio_track);
+    if let Some(p) = probe.as_mut() {
+        let video = path.clone();
+        let found = tokio::task::spawn_blocking(move || subtitles::beside(&video))
+            .await
+            .unwrap_or_default();
+        p.subtitle_tracks
+            .extend(found.into_iter().map(|(_, track)| track));
+    }
     let mut subtitle_track = None;
     if let Some(p) = probe.as_mut() {
         if let Some(track) = wanted
