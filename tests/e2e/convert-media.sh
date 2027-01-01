@@ -20,3 +20,9 @@ command -v cygpath >/dev/null && font="$(cygpath -m "$font")"
 # A separate file beside the film is offered too.
 cp "$subs" "$1/Surround Film.fr.srt"
 rm -f "$subs" "$styled"
+
+# A picture no browser decodes (MPEG-2), which has to be converted.
+"${FENRIR_FFMPEG:-ffmpeg}" -loglevel error -y \
+  -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine -t 30 \
+  -c:v mpeg2video -c:a aac "$1/Old Disc Film.mkv"
+

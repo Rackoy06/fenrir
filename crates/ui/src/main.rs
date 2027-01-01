@@ -671,6 +671,20 @@ fn attach(url: &str, at: f64) {
     document::eval(&script);
 }
 
+/// Asks the device which picture formats it decodes.
+const DECODES: &str = r#"
+const player = document.createElement('video');
+const plays = (codec) => {
+    const type = `video/mp4; codecs="${codec}"`;
+    return !!(window.MediaSource?.isTypeSupported(type) || player.canPlayType(type));
+};
+return Object.entries({
+    'h264': 'avc1.640028', 'h264-10': 'avc1.6E0028',
+    'hevc': 'hvc1.1.6.L120.90', 'hevc-10': 'hvc1.2.4.L120.90',
+    'vp9': 'vp09.00.40.08', 'av1': 'av01.0.08M.08',
+}).filter(([, codec]) => plays(codec)).map(([name]) => name);
+"#;
+
 /// A track in words: its language, and its name if it has one.
 fn track_label(track: &Track) -> String {
     let language = match track.language.as_str() {
@@ -706,6 +720,8 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
     // Moves when the sound is changed part-way through.
     let mut start = use_signal(|| item.position_ms);
     let mut round = use_signal(|| 0u32);
+    // Set when even the repackaged file would not play.
+    let mut transcode = use_signal(|| false);
     // Subtitles picked since the player opened; `Some(None)` is "off".
     let mut picked = use_signal(|| None::<Option<usize>>);
     // Set when the file would not open as it is.
@@ -713,11 +729,17 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
     let source = use_resource(move || {
         // A new round asks again, with the sound just picked.
         let _ = round();
-        let request = PlayRequest {
-            start_ms: start(),
-            convert: convert(),
-        };
-        async move { api().play(id, &request).await }
+        let (start_ms, convert, transcode) = (start(), convert(), transcode());
+        async move {
+            let plays = document::eval(DECODES).join::<Vec<String>>().await.ok();
+            let request = PlayRequest {
+                start_ms,
+                convert,
+                transcode,
+                plays,
+            };
+            api().play(id, &request).await
+        }
     });
     let mut error = use_signal(String::new);
     let info = move || match &*source.peek() {
@@ -898,6 +920,7 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                 Some(Ok(found)) => {
                     let found = found.clone();
                     let converted = found.converted.is_some();
+                    let offset_ms = found.offset_ms;
                     let at = (start() - found.offset_ms).max(0) as f64 / 1000.0;
                     let captions = subtitle.map(|number| {
                         format!("{}/{number}?offset={}", found.subtitle_url, found.offset_ms)
@@ -945,11 +968,23 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                                 onpause: move |_| save(),
                                 onended: move |_| save(),
                                 onerror: move |_| {
-                                    if !converted && !convert() {
-                                        convert.set(true);
-                                    } else {
+                                    if transcode() {
                                         error.set("This device cannot play this file yet.".into());
+                                        return;
                                     }
+                                    // Try again, each time changing more of the file.
+                                    spawn(async move {
+                                        let script = "const v = document.getElementById('player'); return v ? v.currentTime : 0;";
+                                        let at = document::eval(script).join::<f64>().await.unwrap_or(0.0);
+                                        if at > 0.0 {
+                                            start.set((at * 1000.0) as i64 + offset_ms);
+                                        }
+                                        if converted {
+                                            transcode.set(true);
+                                        } else {
+                                            convert.set(true);
+                                        }
+                                    });
                                 },
                                 if let Some(src) = captions {
                                     track {
@@ -968,7 +1003,7 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                             }
                         }
                         if converted {
-                            p { class: "hint", "Preparing the sound as you watch, so the time bar grows as you go." }
+                            p { class: "hint", "Preparing this as you watch, so the time bar grows as you go." }
                         }
                         p { class: "error", role: "alert", "{error}" }
                     }

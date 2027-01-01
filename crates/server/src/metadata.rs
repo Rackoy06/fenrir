@@ -642,6 +642,9 @@ async fn details(
     user: User,
     Query(target): Query<Target>,
 ) -> Reply<Json<Details>> {
+    if let Some(item) = target.item {
+        app.look_ahead(user.session.clone(), item);
+    }
     let db = app.db();
     let subject = subject(&db, &user, &target)?;
     let mut stored = stored(&db, &subject)?;

@@ -1,6 +1,8 @@
-//! Playback conversion: when a browser cannot play a file as it is, the picture
-//! is copied unchanged and the sound converted to AAC, served as HLS.
+//! Playback conversion: when a device cannot play a file as it is, it is served
+//! as HLS. The picture is copied unchanged where the device can decode it, and
+//! the sound converted to AAC.
 
+use crate::encoder::Encoder;
 use fenrir_domain::api::{Track, TrackName};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -13,10 +15,14 @@ const PLAYABLE_AUDIO: &[&str] = &["aac", "mp3", "opus", "vorbis", "flac"];
 /// A conversion nobody has asked about for this long is thrown away.
 pub const IDLE: Duration = Duration::from_secs(3600);
 
-#[derive(Debug, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Probe {
     pub duration_ms: i64,
     pub video: Option<String>,
+    /// More than eight bits a colour, which many devices cannot decode.
+    pub deep: bool,
+    /// Brighter than an ordinary screen: HDR10 or HLG.
+    pub hdr: bool,
     pub audio: Option<String>,
     pub channels: i64,
     /// Which of the audio tracks `audio` describes.
@@ -67,6 +73,23 @@ impl Probe {
         )
     }
 
+    /// Whether a device that decodes `plays` cannot show this picture. One
+    /// that does not say is trusted with what browsers usually manage.
+    pub fn video_needs_converting(&self, plays: Option<&[String]>) -> bool {
+        let Some(video) = self.video.as_deref() else {
+            return false;
+        };
+        if !matches!(video, "h264" | "hevc" | "vp9" | "av1") {
+            return true;
+        }
+        let wanted = match (video, self.deep) {
+            ("h264", true) => "h264-10",
+            ("hevc", true) => "hevc-10",
+            (other, _) => other,
+        };
+        plays.is_some_and(|list| !list.iter().any(|p| p == wanted))
+    }
+
     pub fn audio_needs_converting(&self) -> bool {
         self.audio
             .as_deref()
@@ -74,7 +97,7 @@ impl Probe {
     }
 }
 
-fn program(variable: &str, fallback: &str) -> String {
+pub(crate) fn program(variable: &str, fallback: &str) -> String {
     std::env::var(variable)
         .ok()
         .filter(|v| !v.is_empty())
@@ -134,6 +157,12 @@ fn parse(json: &[u8]) -> Option<Probe> {
             .collect(),
         duration_ms: (seconds * 1000.0) as i64,
         video: video.and_then(name),
+        deep: video
+            .and_then(|s| s["pix_fmt"].as_str())
+            .is_some_and(|f| f.contains("p10") || f.contains("p12")),
+        hdr: video
+            .and_then(|s| s["color_transfer"].as_str())
+            .is_some_and(|t| matches!(t, "smpte2084" | "arib-std-b67")),
         audio: audio.and_then(name),
         channels: audio.and_then(|s| s["channels"].as_i64()).unwrap_or(0),
         audio_track,
@@ -146,7 +175,7 @@ pub async fn probe(path: &Path) -> Option<Probe> {
         .args(["-v", "error", "-protocol_whitelist", "file"])
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,channels:stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,attached_pic",
+            "format=duration:stream=codec_type,codec_name,channels,pix_fmt,color_transfer:stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,attached_pic",
         ])
         .args(["-of", "json"])
         .arg(path)
@@ -229,6 +258,7 @@ impl Drop for Conversion {
 }
 
 /// Starts converting `input` from `start_ms` and waits for the first segment.
+#[allow(clippy::too_many_arguments)]
 pub async fn start(
     input: &Path,
     dir: PathBuf,
@@ -237,20 +267,31 @@ pub async fn start(
     user_id: i64,
     session: String,
     item_id: i64,
+    picture: Option<(&Encoder, bool)>,
 ) -> Option<Conversion> {
     tokio::fs::create_dir_all(&dir).await.ok()?;
     let mut command = Command::new(program("FENRIR_FFMPEG", "ffmpeg"));
     command.args(["-hide_banner", "-loglevel", "error", "-nostdin"]);
     command.args(["-protocol_whitelist", "file"]);
+    if let Some((encoder, _)) = picture {
+        command.args(encoder.input_args());
+    }
     command.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0), "-i"]);
     command.arg(input);
     command.args(["-map", "0:V:0?", "-map"]);
     command.arg(format!("0:a:{}?", probe.audio_track));
     command.args(["-sn", "-dn"]);
-    command.args(["-c:v", "copy"]);
-    if probe.video.as_deref() == Some("hevc") {
-        // The tag Apple devices require.
-        command.args(["-tag:v", "hvc1"]);
+    match picture {
+        Some((encoder, tonemap)) => {
+            command.args(encoder.output_args(tonemap));
+        }
+        None => {
+            command.args(["-c:v", "copy"]);
+            if probe.video.as_deref() == Some("hevc") {
+                // The tag Apple devices require.
+                command.args(["-tag:v", "hvc1"]);
+            }
+        }
     }
     command.args(["-c:a", "aac", "-b:a", "384k"]);
     if probe.channels > 6 {
@@ -276,7 +317,8 @@ pub async fn start(
         child: Some(child),
     };
     let playlist = conversion.dir.join("index.m3u8");
-    for _ in 0..600 {
+    // A slow processor takes a while over the first converted picture.
+    for _ in 0..1800 {
         if tokio::fs::read_to_string(&playlist)
             .await
             .is_ok_and(|p| p.contains(".m4s"))
@@ -327,6 +369,14 @@ mod tests {
         let mut probe = probe;
         probe.use_audio(0);
         assert!(!probe.audio_needs_converting());
+        // The picture is only converted for a device that cannot decode it.
+        let plays = ["h264".to_string()];
+        assert!(!probe.video_needs_converting(Some(&plays)));
+        assert!(!probe.video_needs_converting(None));
+        probe.deep = true;
+        assert!(probe.video_needs_converting(Some(&plays)));
+        probe.video = Some("mpeg2video".into());
+        assert!(probe.video_needs_converting(None));
         assert!(!Probe::default().audio_needs_converting());
     }
 

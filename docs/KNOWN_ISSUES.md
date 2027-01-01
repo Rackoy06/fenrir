@@ -7,7 +7,13 @@
 - A new server belongs to whoever creates the first account. Sign up as soon as
   it starts.
 - Sound a browser cannot play (AC3, DTS, TrueHD) is converted to AAC and files
-  that will not open are repackaged, picture untouched. No video transcoding.
+  that will not open are repackaged, picture untouched.
+- The picture is converted (to 1080p H.264 at most) only for a device that
+  cannot decode it. Without a graphics device passed in, the processor does it,
+  and a weak one may not keep up with 4K or HEVC. HDR10 and HLG are
+  tone-mapped when converted (not checked on a real HDR screen or film);
+  Dolby Vision without an HDR10 layer may show wrong colours. There is no quality or
+  bandwidth setting. Hardware conversion has not been tried on real hardware.
 - Subtitles: text tracks inside the file, and `.srt`, `.ass`, `.ssa` or `.vtt`
   files beside it with the same name (`Film.en.srt`). Files must be UTF-8.
   Picture subtitles (PGS, DVD) and subtitles in a separate folder are not

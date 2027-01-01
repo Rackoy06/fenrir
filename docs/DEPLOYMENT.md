@@ -65,3 +65,19 @@ media, and drives the browser player against it.
 
 ## Backup
 Stop the server and copy the whole config directory. Restore by copying it back.
+
+## Graphics hardware (optional)
+
+Fenrir converts the picture only when a device cannot decode it, and uses the
+processor unless it finds graphics hardware. For Intel or AMD, add this to the
+service:
+
+```yaml
+    devices:
+      - /dev/dri:/dev/dri
+```
+
+Nothing else needs setting; Fenrir tries what it finds and uses what works.
+Leave the lines out if the machine has no `/dev/dri`, or the container will not
+start.
+

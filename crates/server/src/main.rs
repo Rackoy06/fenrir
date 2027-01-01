@@ -2,6 +2,7 @@ mod api;
 mod appearance;
 mod auth;
 mod db;
+mod encoder;
 mod metadata;
 mod play;
 mod scan;

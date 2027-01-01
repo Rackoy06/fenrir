@@ -243,6 +243,11 @@ async function conversion(page) {
   ok("tracks: a subtitle file beside the film is offered", (await page.getByLabel("Subtitles").locator("option", { hasText: "French" }).count()) === 1);
   ok("tracks: both choices are remembered", (await page.getByLabel("Audio").inputValue()) === "1" && (await page.getByLabel("Subtitles").inputValue()) === "0");
   await page.keyboard.press("Escape");
+  await page.locator(".tile", { hasText: "Old Disc Film" }).waitFor();
+  await page.getByRole("button", { name: /^Play .*Old Disc Film/ }).click();
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime > 4 && document.getElementById("player").videoWidth > 0, null, { timeout: 60000 });
+  ok("convert: a picture the browser cannot decode is converted", true);
+  await page.keyboard.press("Escape");
   await page.locator(".tile", { hasText: "Surround Film" }).waitFor();
   await api("DELETE", `/libraries/${library.id}`);
   await page.reload();

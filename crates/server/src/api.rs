@@ -46,6 +46,7 @@ pub struct App {
     pub(crate) extractors: tokio::sync::Semaphore,
     /// Fonts are quick to take out, and must not queue behind subtitles.
     pub(crate) font_extractors: tokio::sync::Semaphore,
+    probes: Mutex<HashMap<(PathBuf, u64, std::time::SystemTime), play::Probe>>,
     /// Why the last metadata fetch stopped short, for Settings.
     pub(crate) problem: Mutex<Option<String>>,
     /// One fetch at a time per library; libraries do not wait for each other.
@@ -79,6 +80,7 @@ impl App {
             extracting: Default::default(),
             extractors: tokio::sync::Semaphore::new(2),
             font_extractors: tokio::sync::Semaphore::new(2),
+            probes: Default::default(),
             fetching: Default::default(),
             problem: Default::default(),
             tmdb,
@@ -122,6 +124,34 @@ impl App {
             .unwrap_or_else(|e| e.into_inner())
             .get(token)
             .is_some_and(|t| t.fonts.contains(&number))
+    }
+
+    /// What is in a file, remembered until the file changes, so only the first
+    /// look at it costs anything.
+    pub(crate) async fn probe(&self, path: &std::path::Path) -> Option<play::Probe> {
+        let meta = tokio::fs::metadata(path).await.ok()?;
+        let key = (path.to_path_buf(), meta.len(), meta.modified().ok()?);
+        let lock = || self.probes.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(found) = lock().get(&key) {
+            return Some(found.clone());
+        }
+        let found = play::probe(path).await?;
+        let mut probes = lock();
+        if probes.len() >= 2000 {
+            probes.clear();
+        }
+        probes.insert(key, found.clone());
+        Some(found)
+    }
+
+    /// Looks at an item's file ahead of time, as its page is opened.
+    pub(crate) fn look_ahead(self: &Arc<Self>, session: String, item: i64) {
+        let app = self.clone();
+        tokio::spawn(async move {
+            if let Ok(path) = media_path(&app, &session, item).await {
+                app.probe(&path).await;
+            }
+        });
     }
 
     /// A lock shared by everyone after the same extracted file.
@@ -196,7 +226,7 @@ fn now_ms() -> i64 {
 pub struct User {
     pub(crate) id: i64,
     is_admin: bool,
-    session: String,
+    pub(crate) session: String,
 }
 
 impl FromRequestParts<Shared> for User {
@@ -1349,7 +1379,7 @@ async fn start_playing(
 ) -> Reply<Json<PlayInfo>> {
     let path = media_path(&app, &user.session, id).await?;
     let began = Instant::now();
-    let mut probe = play::probe(&path).await;
+    let mut probe = app.probe(&path).await;
     // The sound and subtitles this viewer picked before, if this file has them.
     let wanted = subtitles::chosen(&app.db(), user.id, id)?;
     let default_audio = probe.as_ref().map_or(0, |p| p.audio_track);
@@ -1387,7 +1417,18 @@ async fn start_playing(
     let duration_ms = probe.as_ref().map_or(0, |p| p.duration_ms);
     let fonts = probe.as_ref().map_or_else(Vec::new, |p| p.fonts.clone());
     // A browser playing the file itself would use its default track.
+    // Containers no browser opens are repackaged at once, without trying first.
+    let foreign = path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["avi", "wmv", "flv", "mpg", "mpeg", "ts", "m2ts"]
+            .iter()
+            .any(|other| e.eq_ignore_ascii_case(other))
+    });
+    let picture = probe.as_ref().is_some_and(|p| {
+        body.transcode && p.video.is_some() || p.video_needs_converting(body.plays.as_deref())
+    });
     let converting = body.convert
+        || picture
+        || foreign && probe.is_some()
         || probe
             .as_ref()
             .is_some_and(|p| p.audio_needs_converting() || p.audio_track != default_audio);
@@ -1433,19 +1474,49 @@ async fn start_playing(
     }
     let offset_ms = (body.start_ms - REWIND_MS).max(0);
     let token = auth::random_hex::<32>();
+    // Failing with the graphics hardware or the colour conversion, try again
+    // more plainly before giving up.
+    let mut attempts = Vec::new();
+    if picture {
+        let best = crate::encoder::best().await;
+        if probe.hdr {
+            attempts.push(Some((best.clone(), true)));
+        }
+        if best != crate::encoder::Encoder::Software {
+            attempts.push(Some((best, false)));
+        }
+        attempts.push(Some((crate::encoder::Encoder::Software, false)));
+    } else {
+        attempts.push(None);
+    }
     let converting_from = Instant::now();
-    let started = play::start(
-        &path,
-        app.transcode_dir.join(&token),
-        &probe,
-        offset_ms,
-        user.id,
-        user.session,
-        id,
-    )
-    .await;
+    let mut started = None;
+    let mut encoder = None;
+    for attempt in attempts {
+        started = play::start(
+            &path,
+            app.transcode_dir.join(&token),
+            &probe,
+            offset_ms,
+            user.id,
+            user.session.clone(),
+            id,
+            attempt
+                .as_ref()
+                .map(|(encoder, tonemap)| (encoder, *tonemap)),
+        )
+        .await;
+        encoder = attempt.map(|(encoder, _)| encoder);
+        if started.is_some() {
+            break;
+        }
+    }
     eprintln!(
-        "play: {what}; converted; examined in {examined:.1}s; first piece {} after {:.1}s",
+        "play: {what}; converted{}; examined in {examined:.1}s; first piece {} after {:.1}s",
+        encoder.as_ref().map_or(String::new(), |e| format!(
+            ", picture too, using {}",
+            e.name()
+        )),
         if started.is_some() { "ready" } else { "failed" },
         converting_from.elapsed().as_secs_f32()
     );

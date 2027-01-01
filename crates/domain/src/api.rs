@@ -330,6 +330,12 @@ pub struct PlayRequest {
     pub start_ms: i64,
     /// Convert even if the sound would play: the file failed to open as it is.
     pub convert: bool,
+    /// Convert the picture too: even the repackaged file would not play.
+    #[serde(default)]
+    pub transcode: bool,
+    /// The picture formats this device decodes, such as `hevc-10`.
+    #[serde(default)]
+    pub plays: Option<Vec<String>>,
 }
 
 /// One audio or subtitle track of a file.
