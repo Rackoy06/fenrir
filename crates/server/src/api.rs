@@ -1177,13 +1177,29 @@ const CONTINUE: usize = 20;
 async fn continue_watching(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Item>>> {
     const SHOW: &str = "(CASE WHEN (SELECT media FROM libraries WHERE id = i.library_id)
         IN ('tv', 'anime') THEN COALESCE(m.show, i.series) END)";
-    // Shows' episodes in order, so "the next one" is simply what follows.
+    // Only what this viewer has touched, and the rest of those shows, is read:
+    // not the whole library. Shows' episodes come in order, so "the next one"
+    // is simply what follows.
     let sql = format!(
-        "SELECT i.id, i.library_id, COALESCE(s.title, m.title, i.title), {SHOW},
+        "WITH touched(id) AS (
+             SELECT item_id FROM watched WHERE user_id = ?1
+             UNION SELECT e.item_id FROM resume p
+                 JOIN edition_items e ON e.edition_id = p.edition_id WHERE p.user_id = ?1),
+         shows(library, name) AS (
+             SELECT t.library_id, COALESCE(n.show, t.series) FROM touched
+                 JOIN items t ON t.id = touched.id
+                 LEFT JOIN item_meta n ON n.item_id = t.id),
+         wanted(id) AS (
+             SELECT id FROM touched
+             UNION SELECT t.id FROM shows JOIN items t
+                 ON t.library_id = shows.library AND t.series = shows.name
+             UNION SELECT n.item_id FROM item_meta n
+                 WHERE n.show IN (SELECT name FROM shows))
+         SELECT i.id, i.library_id, COALESCE(s.title, m.title, i.title), {SHOW},
            COALESCE(s.poster, m.poster), COALESCE(s.year, m.year), m.season, m.episode,
            COALESCE(w.watched, 0), COALESCE(MAX(r.position_ms), 0),
            MAX(COALESCE(w.updated_at, 0), COALESCE(MAX(r.updated_at), 0))
-         {ITEMS} AND {VISIBLE}
+         {ITEMS} AND {VISIBLE} AND i.id IN (SELECT id FROM wanted)
          GROUP BY i.id
          ORDER BY i.library_id, {SHOW}, m.season IS NULL, m.season, m.episode,
            i.title COLLATE NOCASE"

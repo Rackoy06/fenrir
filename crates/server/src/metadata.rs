@@ -1077,41 +1077,16 @@ async fn artwork(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> R
     if tmdb::image_name(&name).as_deref() != Some(name.as_str()) {
         return Err(NOT_FOUND);
     }
-    let known: bool = app.db().query_row(
-        // Cast photos are named inside the stored list.
-        "SELECT EXISTS (SELECT 1 FROM item_meta WHERE poster = ?1 OR collection_poster = ?1
-                 OR instr(cast_json, '\"' || ?1 || '\"') > 0)
-             OR EXISTS (SELECT 1 FROM show_meta WHERE poster = ?1
-                 OR instr(cast_json, '\"' || ?1 || '\"') > 0)",
-        [&name],
-        |r| r.get(0),
-    )?;
-    if !known {
-        return Err(NOT_FOUND);
-    }
     let path = app.artwork_dir.join(&name);
-    let bytes = match tokio::fs::read(&path).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            let bytes = if name.starts_with("shoko") {
-                shoko::image(&app, &name).await.ok_or(NOT_FOUND)?
-            } else {
-                client(&app)?.image(&name).await?
-            };
-            // Written aside first, so a half-written file is never served.
-            let part = app
-                .artwork_dir
-                .join(format!("{name}.{}", crate::auth::random_hex::<8>()));
-            let saved = async {
-                tokio::fs::create_dir_all(&app.artwork_dir).await?;
-                tokio::fs::write(&part, &bytes).await?;
-                tokio::fs::rename(&part, &path).await
-            };
-            if let Err(e) = saved.await {
-                eprintln!("cannot keep artwork: {e}");
-            }
-            bytes
-        }
+    // A kept TMDB image was checked when it was fetched, and asking again means
+    // searching every cast list in the library, for every poster on the screen.
+    let kept = match name.starts_with("shoko") {
+        true => None,
+        false => tokio::fs::read(&path).await.ok(),
+    };
+    let bytes = match kept {
+        Some(bytes) => bytes,
+        None => fetched(&app, &name, &path).await?,
     };
     // Shoko's images are named .jpg whatever they are.
     let kind = if bytes.starts_with(b"\x89PNG") {
@@ -1135,6 +1110,45 @@ async fn artwork(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> R
         bytes,
     )
         .into_response())
+}
+
+/// An image the library refers to, from the copy here or from its source.
+async fn fetched(app: &Shared, name: &str, path: &std::path::Path) -> Reply<Vec<u8>> {
+    let known: bool = app.db().query_row(
+        // Cast photos are named inside the stored list.
+        "SELECT EXISTS (SELECT 1 FROM item_meta WHERE poster = ?1 OR collection_poster = ?1
+                 OR instr(cast_json, '\"' || ?1 || '\"') > 0)
+             OR EXISTS (SELECT 1 FROM show_meta WHERE poster = ?1
+                 OR instr(cast_json, '\"' || ?1 || '\"') > 0)",
+        [name],
+        |r| r.get(0),
+    )?;
+    if !known {
+        return Err(NOT_FOUND);
+    }
+    match tokio::fs::read(path).await {
+        Ok(bytes) => Ok(bytes),
+        Err(_) => {
+            let bytes = if name.starts_with("shoko") {
+                shoko::image(app, name).await.ok_or(NOT_FOUND)?
+            } else {
+                client(app)?.image(name).await?
+            };
+            // Written aside first, so a half-written file is never served.
+            let part = app
+                .artwork_dir
+                .join(format!("{name}.{}", crate::auth::random_hex::<8>()));
+            let saved = async {
+                tokio::fs::create_dir_all(&app.artwork_dir).await?;
+                tokio::fs::write(&part, &bytes).await?;
+                tokio::fs::rename(&part, path).await
+            };
+            if let Err(e) = saved.await {
+                eprintln!("cannot keep artwork: {e}");
+            }
+            Ok(bytes)
+        }
+    }
 }
 
 async fn key_status(State(app): State<Shared>, _: Admin) -> Reply<Json<KeyStatus>> {

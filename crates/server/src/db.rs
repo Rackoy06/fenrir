@@ -195,6 +195,10 @@ CREATE TABLE appearance (
     colours TEXT NOT NULL
 );
 "#,
+    // Finding a show's episodes by the name Shoko or TMDB gave it.
+    r#"
+CREATE INDEX item_meta_show ON item_meta (show);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
