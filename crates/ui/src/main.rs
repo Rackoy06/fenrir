@@ -4,6 +4,7 @@
 mod api;
 mod brand;
 mod grid;
+mod icons;
 mod page;
 mod session;
 mod settings;
@@ -12,7 +13,8 @@ use api::Api;
 use dioxus::prelude::*;
 use fenrir_domain::api::*;
 use grid::{Section, Shelves};
-use page::Nav;
+use icons::{Icon, Svg};
+use page::{Action, Menu, Nav};
 
 /// The show being browsed: its library and name.
 type Show = Option<(i64, String)>;
@@ -113,6 +115,15 @@ fn app() -> Element {
             (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, view, tab, nav } },
         }
     }
+}
+
+/// What can be done to a whole library.
+fn library_entries(library: &Library) -> Vec<(Action, &'static str)> {
+    let mut entries = vec![(Action::Scan, "Check for new files")];
+    if library.media != "other" {
+        entries.push((Action::Refresh, "Update all details"));
+    }
+    entries
 }
 
 /// Everything the main area needs for the current view.
@@ -244,14 +255,18 @@ fn SignIn(session: Signal<Option<(Api, Session)>>) -> Element {
     rsx! {
         main { class: "signin",
             h1 { brand::Wordmark { band: true } }
-            p { if needs_setup { "Create the administrator account." } else { "Sign in to your server." } }
+            p { if needs_setup { "Welcome. Create your account to get started." } else { "Sign in to continue." } }
             form { onsubmit: submit,
                 if cfg!(not(target_arch = "wasm32")) {
                     label { "Server" input { value: "{server}", onchange: move |e| server.set(e.value()) } }
                 }
                 label { "Username" input { value: "{username}", autocomplete: "username", oninput: move |e| username.set(e.value()) } }
-                label { "Password" input { r#type: "password", value: "{password}", oninput: move |e| password.set(e.value()) } }
-                button { r#type: "submit", if needs_setup { "Create account" } else { "Sign in" } }
+                label {
+                    "Password"
+                    input { r#type: "password", value: "{password}", autocomplete: if needs_setup { "new-password" } else { "current-password" }, oninput: move |e| password.set(e.value()) }
+                    if needs_setup { small { "At least 10 characters." } }
+                }
+                button { r#type: "submit", class: "primary", if needs_setup { "Create account" } else { "Sign in" } }
             }
             p { class: "error", role: "alert", "{error}" }
         }
@@ -344,6 +359,7 @@ fn Home(
         view.set(next);
     };
     let page_of = |v: View| if current == v { "page" } else { "false" };
+    let mut problem = use_signal(|| None::<String>);
     let changed = move |_| {
         libraries.restart();
         items.restart();
@@ -362,10 +378,16 @@ fn Home(
                             key: "{library.id}",
                             "aria-current": page_of(View::Library(library.id)),
                             onclick: move |_| open(View::Library(library.id)),
+                            Svg { icon: match library.media.as_str() {
+                                "movies" => Icon::Films,
+                                "tv" => Icon::Tv,
+                                "anime" => Icon::Sparkle,
+                                _ => Icon::Folder,
+                            } }
                             "{library.name}"
                         }
                     }
-                    button { class: "settings-link", "aria-current": page_of(View::Settings), onclick: move |_| open(View::Settings), "Settings" }
+                    button { class: "settings-link", "aria-current": page_of(View::Settings), onclick: move |_| open(View::Settings), Svg { icon: Icon::Settings } "Settings" }
                 }
                 button {
                     class: "sign-out",
@@ -374,6 +396,7 @@ fn Home(
                         let _ = api_signal().logout().await;
                         sign_out();
                     },
+                    Svg { icon: Icon::SignOut }
                     "Sign out"
                 }
             }
@@ -393,7 +416,7 @@ fn Home(
                                 opened.set(None);
                             }
                         },
-                        button { onclick: move |_| opened.set(None), "Back" }
+                        button { class: "quiet back", onclick: move |_| opened.set(None), Svg { icon: Icon::Back } "Back" }
                         {rsx! { div { key: "{item.id}",
                             page::Info {
                                 api: api_signal(),
@@ -413,10 +436,12 @@ fn Home(
                 } else {
                     if let Some((library, name)) = show() {
                         button {
+                            class: "quiet back",
                             onclick: move |_| {
                                 last_focus.set(0);
                                 show.set(None);
                             },
+                            Svg { icon: Icon::Back }
                             "Back"
                         }
                         {rsx! { div { key: "{library}/{name}",
@@ -472,7 +497,7 @@ fn Home(
                                         option { value, selected: sort() == value, "{label}" }
                                     }
                                 }
-                                label {
+                                label { class: "switch",
                                     input {
                                         r#type: "checkbox",
                                         checked: unwatched(),
@@ -482,9 +507,38 @@ fn Home(
                                             unwatched.set(e.checked());
                                         },
                                     }
-                                    " Unwatched only"
+                                    "Unwatched only"
                                 }
                             }
+                            // Everything in this library at once.
+                            if let (true, None, Some(library)) = (is_admin, show(), &chosen) {
+                                Menu {
+                                    key: "{library.id}",
+                                    label: "Library options",
+                                    entries: library_entries(library),
+                                    on_pick: {
+                                        let id = library.id;
+                                        move |action| {
+                                            let api = api_signal();
+                                            spawn(async move {
+                                                let done = match action {
+                                                    Action::Scan => api.scan(id).await.map(|_| ()),
+                                                    _ => api.refresh_library(id).await,
+                                                };
+                                                problem.set(done.err());
+                                                libraries.restart();
+                                                items.restart();
+                                            });
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                        if chosen.as_ref().is_some_and(|l| l.scanning) {
+                            p { class: "hint", role: "status", "Working… posters appear as they arrive." }
+                        }
+                        if let Some(problem) = problem() {
+                            p { class: "error", role: "alert", "{problem}" }
                         }
                     }
                     if let Tab::Collection(name) = tab() {
@@ -495,11 +549,11 @@ fn Home(
                             let no_folder = is_admin && !all.is_empty() && !all.iter().any(|l| l.ready);
                             match found.clone() {
                                 _ if no_folder => rsx! {
-                                    p { "Choose a folder for a library to get started." }
-                                    button { onclick: move |_| open(View::Settings), "Open Settings" }
+                                    p { class: "hint", "Tell Fenrir where your films and shows are to get started." }
+                                    button { class: "primary", onclick: move |_| open(View::Settings), "Choose your folders" }
                                 },
                                 Listing::Collections(list) if list.is_empty() => rsx! {
-                                    p { "No collections yet. One appears when you have two films from the same series." }
+                                    p { class: "hint", "No collections yet. One appears when you have two films from the same series." }
                                 },
                                 Listing::Collections(list) => rsx! {
                                     div { class: "grid",
@@ -514,8 +568,12 @@ fn Home(
                                                             tab.set(Tab::Collection(name.clone()));
                                                         }
                                                     },
-                                                    if let Some(poster) = &collection.poster {
-                                                        img { src: api_signal().artwork(poster), alt: "", loading: "lazy" }
+                                                    span { class: "poster",
+                                                        if let Some(poster) = &collection.poster {
+                                                            img { src: api_signal().artwork(poster), alt: "", loading: "lazy" }
+                                                        } else {
+                                                            span { class: "stand-in", "{collection.name}" }
+                                                        }
                                                     }
                                                     span { class: "caption",
                                                         strong { "{collection.name}" }
@@ -527,9 +585,9 @@ fn Home(
                                     }
                                 },
                                 Listing::Posters(sections) if sections.iter().all(|s| s.items.is_empty()) => rsx! {
-                                    p { if unwatched() { "Nothing unwatched here." } else { "No media yet." } }
+                                    p { class: "hint", if unwatched() { "You have watched everything here." } else { "Nothing here yet." } }
                                 },
-                                Listing::Home(sections) if sections.is_empty() => rsx! { p { "No media yet." } },
+                                Listing::Home(sections) if sections.is_empty() => rsx! { p { class: "hint", "Nothing here yet." } },
                                 Listing::Home(sections) => rsx! {
                                     Shelves { api: api_signal(), sections, strips: true, wide: false, is_admin, nav, on_change: changed }
                                 },
@@ -652,8 +710,10 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                     leave().await;
                 }
             },
-            button { onclick: move |_| leave(), "Back" }
-            span { "{item.title}" }
+            header {
+                button { class: "quiet", onclick: move |_| leave(), Svg { icon: Icon::Back } "Back" }
+                strong { "{item.title}" }
+            }
             match &*source.read() {
                 None => rsx! { p { "Opening…" } },
                 Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
@@ -694,7 +754,7 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                             },
                         }
                         if converted {
-                            p { "Converting the sound as you watch; the timeline grows as it goes." }
+                            p { class: "hint", "Preparing the sound as you watch, so the time bar grows as you go." }
                         }
                         p { class: "error", role: "alert", "{error}" }
                     }

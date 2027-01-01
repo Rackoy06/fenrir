@@ -1,6 +1,7 @@
 //! Posters: as a grid, or as one scrolling strip per section.
 
 use crate::api::Api;
+use crate::icons::{Icon, Svg};
 use crate::page::{self, Action, Menu, Nav};
 use dioxus::prelude::*;
 use fenrir_client::focus::{self, Direction, Rect};
@@ -84,9 +85,10 @@ pub fn Shelves(
                     if let Some(title) = &section.title {
                         div { class: "shelf-head",
                             h3 { "{title}" }
-                            if strips {
-                                button { class: "scroll", "aria-label": "Scroll {title} back", onclick: move |_| scroll(number, -1), "‹" }
-                                button { class: "scroll", "aria-label": "Scroll {title} on", onclick: move |_| scroll(number, 1), "›" }
+                            // Only where there can be more than fits.
+                            if strips && section.items.len() > 5 {
+                                button { class: "quiet icon-only scroll", "aria-label": "Scroll {title} back", onclick: move |_| scroll(number, -1), Svg { icon: Icon::Left } }
+                                button { class: "quiet icon-only scroll", "aria-label": "Scroll {title} on", onclick: move |_| scroll(number, 1), Svg { icon: Icon::Right } }
                             }
                         }
                     }
@@ -134,7 +136,12 @@ fn Tile(
     let item = use_memo(use_reactive!(|item| item));
     let shown = item();
     let is_show = shown.episodes > 0;
-    let title = page::label(&shown.title, shown.season, shown.episode);
+    let title = shown.title.clone();
+    // Under the title: which episode, or the year.
+    let detail = match (shown.season, shown.episode) {
+        (Some(season), Some(episode)) => Some(page::episode_label(season, episode)),
+        _ => shown.year.map(|y| y.to_string()),
+    };
 
     // A show plays wherever the viewer has got to.
     let play = move |_| async move {
@@ -158,15 +165,15 @@ fn Tile(
         });
     }
     if is_admin {
-        entries.push((Action::Edit, "Edit"));
-        entries.push((Action::Refresh, "Refresh metadata"));
+        entries.push((Action::Edit, "Edit details"));
+        entries.push((Action::Refresh, "Update details"));
         // Shoko decides what its shows are; episodes follow their show.
         let shoko = shown
             .series
             .as_ref()
             .is_some_and(|s| s.starts_with("shoko:"));
         if !shoko && (is_show || shown.series.is_none()) {
-            entries.push((Action::Match, "Change match"));
+            entries.push((Action::Match, "Fix wrong match"));
         }
     }
     let has_menu = !entries.is_empty();
@@ -187,28 +194,31 @@ fn Tile(
                     last_focus.set(index);
                     nav.open(item());
                 },
-                if let Some(poster) = &shown.poster {
-                    img { src: api().artwork(poster), alt: "", loading: "lazy" }
-                }
-                span { class: "caption",
-                    strong { "{title}" }
-                    if is_show {
-                        small { if shown.episodes == 1 { "1 episode" } else { "{shown.episodes} episodes" } }
-                    } else if let Some(year) = shown.year {
-                        small { "{year}" }
+                span { class: "poster",
+                    if let Some(poster) = &shown.poster {
+                        img { src: api().artwork(poster), alt: "", loading: "lazy" }
+                    } else {
+                        span { class: "stand-in", "{title}" }
+                    }
+                    // Top corner, as in Plex: episodes left to watch, or a tick.
+                    if is_show && shown.unwatched > 0 {
+                        span { class: "badge", title: "Episodes to watch", "{shown.unwatched}" }
+                    } else if is_show || shown.watched {
+                        span { class: "badge tick", role: "img", "aria-label": "Watched", Svg { icon: Icon::Check } }
                     }
                     if !is_show && !shown.watched && shown.position_ms > 0 {
-                        em { "In progress" }
+                        span { class: "started", "Resume" }
                     }
                 }
-                // Top corner, as in Plex: episodes left to watch, or a tick.
-                if is_show && shown.unwatched > 0 {
-                    span { class: "badge", title: "Unwatched episodes", "{shown.unwatched}" }
-                } else if is_show || shown.watched {
-                    span { class: "badge tick", role: "img", "aria-label": "Watched", "✓" }
+                span { class: "caption",
+                    strong { title: "{title}", "{title}" }
+                    if let Some(detail) = detail {
+                        small { "{detail}" }
+                    }
                 }
             }
-            button { class: "quick", "aria-label": "Play {shown.title}", onclick: play, "▶" }
+            div { class: "over",
+            button { class: "quick", "aria-label": "Play {shown.title}", onclick: play, Svg { icon: Icon::Play } }
             if has_menu {
                 Menu {
                     label: "Options for {title}",
@@ -232,6 +242,7 @@ fn Tile(
                         }
                     },
                 }
+            }
             }
         }
     }

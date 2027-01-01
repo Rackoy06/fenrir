@@ -21,6 +21,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/details/matches", get(matches))
         .route("/api/details/match", post(choose))
         .route("/api/details/similar", get(similar))
+        .route("/api/libraries/{id}/refresh", post(refresh_library))
         .route("/api/artwork/{name}", get(artwork))
         .route("/api/metadata/key", get(key_status).put(save_key))
 }
@@ -88,19 +89,44 @@ pub fn forget(db: &Connection, library: i64) -> rusqlite::Result<()> {
 /// Starts fetching for a library without making anyone wait. The library counts
 /// as busy until it is done, so clients keep looking for results.
 pub fn fetch_in_background(app: &Shared, library: i64) {
+    start(app, library, false);
+}
+
+fn start(app: &Shared, library: i64, again: bool) {
     app.busy().push(library);
     let app = app.clone();
     tokio::spawn(async move {
-        fetch_library(&app, library).await;
+        fetch_library(&app, library, again).await;
         app.finished(library);
     });
 }
 
+/// Asks for everything in a library afresh. Chosen matches and text edited
+/// here are kept; anything unmatched is searched for again.
+async fn refresh_library(
+    State(app): State<Shared>,
+    _: Admin,
+    UrlPath(library): UrlPath<i64>,
+) -> Reply<StatusCode> {
+    let media = library_media(&app.db(), library)?.ok_or(NOT_FOUND)?;
+    if media != "movies" && !is_shows(&media) {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "say whether these are films, TV or anime first",
+        ));
+    }
+    start(&app, library, true);
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Fills whatever is missing in one library. A library linked to Shoko is
 /// brought up to date from it first; TMDB covers what Shoko does not know.
-pub async fn fetch_library(app: &Shared, library: i64) {
+pub async fn fetch_library(app: &Shared, library: i64, again: bool) {
     let _one_at_a_time = app.fetching.lock().await;
     let media = library_media(&app.db(), library).unwrap_or_default();
+    if again {
+        forget_unmatched(app, library, media.as_deref() == Some("movies"));
+    }
     let link = shoko::linked(&app.db(), library).unwrap_or_default();
     if let Some(link) = link
         && let Err(why) = shoko::sync(app, library, link).await
@@ -110,8 +136,8 @@ pub async fn fetch_library(app: &Shared, library: i64) {
     }
     let Ok(client) = client(app) else { return };
     let result = match media.as_deref() {
-        Some("movies") => fetch_films(app, &client, library).await,
-        Some(media) if is_shows(media) => fetch_shows(app, &client, library).await,
+        Some("movies") => fetch_films(app, &client, library, again).await,
+        Some(media) if is_shows(media) => fetch_shows(app, &client, library, again).await,
         _ => Ok(()),
     };
     let problem = result.err().map(|e| e.message().to_owned());
@@ -119,6 +145,84 @@ pub async fn fetch_library(app: &Shared, library: i64) {
         eprintln!("metadata for library {library}: {problem}");
     }
     report(app, problem);
+}
+
+/// Clears the "nothing found" notes and Shoko's cached images, so both are
+/// asked for again. Episodes keep their numbers.
+fn forget_unmatched(app: &Shared, library: i64, films: bool) {
+    let db = app.db();
+    if films {
+        let _ = db.execute(
+            "DELETE FROM item_meta WHERE tmdb_id IS NULL AND title IS NULL AND source IS NULL
+             AND edited = 0 AND item_id IN (SELECT id FROM items WHERE library_id = ?1)",
+            [library],
+        );
+    }
+    let _ = db.execute(
+        "DELETE FROM show_meta WHERE library_id = ?1 AND tmdb_id IS NULL AND title IS NULL
+         AND edited = 0 AND series NOT LIKE 'shoko:%'",
+        [library],
+    );
+    let cached = format!("shoko{library}x");
+    for entry in std::fs::read_dir(&app.artwork_dir).into_iter().flatten() {
+        let Ok(entry) = entry else { continue };
+        if entry.file_name().to_string_lossy().starts_with(&cached) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// Brings a matched item up to date. Text edited here is left alone.
+fn update_item(db: &Connection, item: i64, found: &Found) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE item_meta SET tmdb_id = ?2,
+             title = CASE WHEN edited THEN title ELSE ?3 END,
+             year = CASE WHEN edited THEN year ELSE ?4 END,
+             overview = CASE WHEN edited THEN overview ELSE ?5 END,
+             poster = ?6, rating = ?7, cast_json = ?8, genres = ?9, similar = ?10,
+             collection = ?11, collection_poster = ?12
+         WHERE item_id = ?1",
+        params![
+            item,
+            found.id,
+            found.title,
+            found.year,
+            found.overview,
+            found.poster,
+            found.rating,
+            cast_json(found),
+            genres(Some(found)),
+            similar_ids(Some(found)),
+            collection(Some(found)),
+            found.collection.as_ref().and_then(|c| c.1.as_ref()),
+        ],
+    )?;
+    Ok(())
+}
+
+/// The same for a show.
+fn update_show(db: &Connection, library: i64, series: &str, found: &Found) -> rusqlite::Result<()> {
+    db.execute(
+        "UPDATE show_meta SET
+             title = CASE WHEN edited THEN title ELSE ?3 END,
+             year = CASE WHEN edited THEN year ELSE ?4 END,
+             overview = CASE WHEN edited THEN overview ELSE ?5 END,
+             poster = ?6, rating = ?7, cast_json = ?8, genres = ?9, similar = ?10
+         WHERE library_id = ?1 AND series = ?2",
+        params![
+            library,
+            series,
+            found.title,
+            found.year,
+            found.overview,
+            found.poster,
+            found.rating,
+            cast_json(found),
+            genres(Some(found)),
+            similar_ids(Some(found)),
+        ],
+    )?;
+    Ok(())
 }
 
 /// Items with no metadata yet: id, file name without extension, top folder.
@@ -149,9 +253,34 @@ async fn find_film(
     Ok(None)
 }
 
-async fn fetch_films(app: &Shared, client: &Client, library: i64) -> Result<(), Error> {
-    let items = unknown_films(&app.db(), library).unwrap_or_default();
+async fn fetch_films(
+    app: &Shared,
+    client: &Client,
+    library: i64,
+    again: bool,
+) -> Result<(), Error> {
     let mut failures = Failures::default();
+    // Those already matched: all of them when asked, otherwise only matches made
+    // before genres were kept.
+    let old: Vec<(i64, i64)> = app
+        .db()
+        .prepare(
+            "SELECT i.id, m.tmdb_id FROM items i JOIN item_meta m ON m.item_id = i.id
+             WHERE i.library_id = ?1 AND m.source IS NULL AND m.tmdb_id IS NOT NULL
+               AND (?2 OR m.genres IS NULL OR m.collection IS NULL)",
+        )
+        .and_then(|mut s| {
+            s.query_map(params![library, again], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    for (item, id) in old {
+        let result = client.by_id(Kind::Movie, id).await;
+        if let Some(Some(found)) = failures.check(result)? {
+            let _ = update_item(&app.db(), item, &found);
+        }
+    }
+    let items = unknown_films(&app.db(), library).unwrap_or_default();
     for (id, file, folder) in items {
         let result = find_film(client, &file, folder.as_deref()).await;
         let Some(found) = failures.check(result)? else {
@@ -160,41 +289,33 @@ async fn fetch_films(app: &Shared, client: &Client, library: i64) -> Result<(), 
         // "Nothing found" is recorded too, so it is not asked again every scan.
         let _ = store_item(&app.db(), id, found.as_ref(), None, false);
     }
-    // Matches made before genres were kept.
-    let old: Vec<(i64, i64)> = app
-        .db()
-        .prepare(
-            "SELECT i.id, m.tmdb_id FROM items i JOIN item_meta m ON m.item_id = i.id
-             WHERE i.library_id = ?1 AND m.source IS NULL AND m.tmdb_id IS NOT NULL
-               AND (m.genres IS NULL OR m.collection IS NULL)",
-        )
-        .and_then(|mut s| {
-            s.query_map([library], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect()
-        })
-        .unwrap_or_default();
-    for (item, id) in old {
-        let Some(found) = failures.check(client.by_id(Kind::Movie, id).await)? else {
-            continue;
-        };
-        let _ = app.db().execute(
-            "UPDATE item_meta SET genres = ?2, similar = ?3, collection = ?4,
-                 collection_poster = ?5 WHERE item_id = ?1",
-            params![
-                item,
-                genres(found.as_ref()),
-                similar_ids(found.as_ref()),
-                collection(found.as_ref()),
-                found
-                    .as_ref()
-                    .and_then(|f| f.collection.as_ref()?.1.as_ref())
-            ],
-        );
-    }
     Ok(())
 }
 
-async fn fetch_shows(app: &Shared, client: &Client, library: i64) -> Result<(), Error> {
+async fn fetch_shows(
+    app: &Shared,
+    client: &Client,
+    library: i64,
+    again: bool,
+) -> Result<(), Error> {
+    let mut failures = Failures::default();
+    let old: Vec<(String, i64)> = app
+        .db()
+        .prepare(
+            "SELECT series, tmdb_id FROM show_meta WHERE library_id = ?1 AND tmdb_id IS NOT NULL
+             AND (?2 OR genres IS NULL) AND series NOT LIKE 'shoko:%'",
+        )
+        .and_then(|mut s| {
+            s.query_map(params![library, again], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    for (series, id) in old {
+        let result = client.by_id(Kind::Tv, id).await;
+        if let Some(Some(found)) = failures.check(result)? {
+            let _ = update_show(&app.db(), library, &series, &found);
+        }
+    }
     let new: Vec<String> = app
         .db()
         .prepare(
@@ -204,7 +325,6 @@ async fn fetch_shows(app: &Shared, client: &Client, library: i64) -> Result<(), 
         )
         .and_then(|mut s| s.query_map([library], |r| r.get(0))?.collect())
         .unwrap_or_default();
-    let mut failures = Failures::default();
     for series in new {
         let (title, year) = tmdb::title_and_year(&series);
         let Some(found) = failures.check(client.best(Kind::Tv, &title, year).await)? else {
@@ -212,32 +332,7 @@ async fn fetch_shows(app: &Shared, client: &Client, library: i64) -> Result<(), 
         };
         let _ = store_show(&app.db(), library, &series, found.as_ref(), false);
     }
-    let old: Vec<(String, i64)> = app
-        .db()
-        .prepare(
-            "SELECT series, tmdb_id FROM show_meta WHERE library_id = ?1 AND tmdb_id IS NOT NULL
-             AND genres IS NULL AND series NOT LIKE 'shoko:%'",
-        )
-        .and_then(|mut s| {
-            s.query_map([library], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect()
-        })
-        .unwrap_or_default();
-    for (series, id) in old {
-        let Some(found) = failures.check(client.by_id(Kind::Tv, id).await)? else {
-            continue;
-        };
-        let _ = app.db().execute(
-            "UPDATE show_meta SET genres = ?3, similar = ?4 WHERE library_id = ?1 AND series = ?2",
-            params![
-                library,
-                series,
-                genres(found.as_ref()),
-                similar_ids(found.as_ref())
-            ],
-        );
-    }
-    fetch_episodes(app, client, library, None).await
+    fetch_episodes(app, client, library, None, again).await
 }
 
 /// Episodes of matched shows that have no name yet.
@@ -246,6 +341,7 @@ async fn fetch_episodes(
     client: &Client,
     library: i64,
     only: Option<&str>,
+    again: bool,
 ) -> Result<(), Error> {
     let wanted: Vec<(i64, String, i64)> = app
         .db()
@@ -255,11 +351,11 @@ async fn fetch_episodes(
              LEFT JOIN item_meta m ON m.item_id = i.id
              WHERE i.library_id = ?1 AND s.tmdb_id IS NOT NULL AND (?2 IS NULL OR i.series = ?2)
                AND m.source IS NULL
-               AND (m.item_id IS NULL OR (m.tmdb_id IS NULL AND m.title IS NULL))
+               AND (?3 OR m.item_id IS NULL OR (m.tmdb_id IS NULL AND m.title IS NULL))
              ORDER BY s.tmdb_id",
         )
         .and_then(|mut s| {
-            s.query_map(params![library, only], |r| {
+            s.query_map(params![library, only, again], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?))
             })?
             .collect()
@@ -279,6 +375,9 @@ async fn fetch_episodes(
             .map(|(_, found)| found);
         // The numbers are kept even without a name, for ordering.
         let _ = store_item(&app.db(), id, found, Some((season, episode)), false);
+        if let (true, Some(found)) = (again, found) {
+            let _ = update_item(&app.db(), id, found);
+        }
     }
     Ok(())
 }
@@ -646,7 +745,7 @@ async fn apply_show(
             params![library, series],
         )?;
     }
-    fetch_episodes(app, client, library, Some(series)).await?;
+    fetch_episodes(app, client, library, Some(series), false).await?;
     Ok(())
 }
 

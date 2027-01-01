@@ -16,6 +16,8 @@ in its target setting. Anything not listed is not started.
 | Audio conversion to AAC and MKV repackaging (HLS) | Verified with an AC3 test film in Chrome-family browsers; not on Apple devices |
 | Posters, titles, descriptions, ratings and cast from TMDB (films, shows, episodes) | Verified against a stand-in TMDB; not yet with a real library |
 | Media page with Play/Resume, mark watched, edit, refresh and change match | Verified (end-to-end; change match by API test) |
+| Update all details for a whole library, keeping chosen matches and edited text | Verified (API and end-to-end tests); Shoko libraries not tried against a real Shoko |
+| Plex-style layout, consistent controls and plain wording | Verified in Chromium and the Windows client; no TV, phone or Apple device yet |
 | Watched tick and unwatched-episode count on posters | Verified (end-to-end) |
 | Link an anime library to Shoko: groups as shows, series as seasons, its titles, artwork and cast | Verified against a stand-in Shoko; not yet against a real one |
 | Home: Continue watching, then a scrolling strip per library; the logo goes home | Verified (API and end-to-end) |

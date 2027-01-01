@@ -1,6 +1,7 @@
 //! Settings page. For now it manages libraries.
 
 use crate::api::Api;
+use crate::icons::{Icon, Svg};
 use dioxus::prelude::*;
 use fenrir_domain::api::*;
 
@@ -58,17 +59,20 @@ pub fn Settings(
     let last = libraries.len().saturating_sub(1);
 
     rsx! {
+        div { class: "settings",
         h2 { "Settings" }
         if is_admin {
             ScanSchedule { api: api(), notice }
         }
         h3 { "Libraries" }
-        p { role: "status", "{notice}" }
+        if !notice().is_empty() {
+            p { class: "notice", role: "status", "{notice}" }
+        }
         ul { class: "libraries",
             for (index, library) in libraries.into_iter().enumerate() {
                 li {
                     key: "{library.id}",
-                    class: if dragged() == Some(index) { "dragged" },
+                    class: if dragged() == Some(index) { "panel dragged" } else { "panel" },
                     ondragover: move |e| {
                         if dragged().is_some() {
                             e.prevent_default();
@@ -89,7 +93,7 @@ pub fn Settings(
                             }
                         }
                     },
-                    div { class: "row",
+                    div { class: "library-head",
                         span {
                             class: "handle",
                             draggable: "true",
@@ -124,10 +128,10 @@ pub fn Settings(
                                 dragged.set(Some(index));
                             },
                             ondragend: move |_| dragged.set(None),
-                            "⠿"
+                            Svg { icon: Icon::Drag }
                         }
                         strong { "{library.name}" }
-                        label {
+                        label { class: "switch",
                             input {
                                 r#type: "checkbox",
                                 checked: !library.hidden,
@@ -137,7 +141,7 @@ pub fn Settings(
                                     move |_| save_layout(next.clone())
                                 },
                             }
-                            "Show"
+                            "In sidebar"
                         }
                     }
                     if is_admin {
@@ -148,7 +152,7 @@ pub fn Settings(
         }
         if is_admin {
             h3 { "Add another library" }
-            div { class: "row settings-form",
+            div { class: "panel row",
                 input { placeholder: "Name (optional)", value: "{name}", oninput: move |e| name.set(e.value()) }
                 MediaSelect { label: "Type of library", value: media(), on_pick: move |v| media.set(v) }
                 button { r#type: "button", "aria-label": "Choose a folder for the new library", onclick: move |_| browsing.toggle(), "Choose folder" }
@@ -165,6 +169,7 @@ pub fn Settings(
                 }
             }
             Metadata { api: api(), on_change }
+        }
         }
     }
 }
@@ -192,7 +197,7 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
 
     rsx! {
         h3 { "Posters and descriptions" }
-        div { class: "settings-form",
+        div { class: "panel",
             if let Some(Ok(status)) = status() {
                 p {
                     if status.own {
@@ -200,9 +205,11 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
                     } else if status.built_in {
                         "Fetched automatically. Nothing to set up."
                     } else {
-                        "Add a free TMDB API key to get posters and descriptions."
+                        "Add a free key from The Movie Database to get posters."
                     }
                 }
+                details { open: !status.own && !status.built_in,
+                summary { "Use your own key" }
                 div { class: "row",
                     input {
                         class: "grow",
@@ -223,13 +230,14 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
                         button { onclick: move |_| save(String::new()), "Remove my key" }
                     }
                 }
+                }
             }
             if let Some(Ok(status)) = status() {
                 if status.total > 0 {
                     p { "{status.with_posters} of {status.total} films and shows have posters." }
                 }
                 if let Some(why) = status.problem {
-                    p { class: "error", "The last fetch failed: {why}. Press Scan on a library to try again." }
+                    p { class: "error", "Something went wrong: {why}. Check for new files to try again." }
                 }
             }
             p { class: "notice", role: "status", "{notice}" }
@@ -266,6 +274,13 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
         }
         on_change.call(());
     };
+    let refresh = move || async move {
+        match api().refresh_library(id).await {
+            Ok(()) => notice.set(String::new()),
+            Err(e) => notice.set(e),
+        }
+        on_change.call(());
+    };
     let save_details = move || async move {
         let edit = LibraryEdit {
             name: name(),
@@ -291,20 +306,26 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
     rsx! {
         div { class: "row",
             small { class: "grow",
-                if library.folders.is_empty() { "No folder yet" }
+                if library.folders.is_empty() { "Add the folder where these are kept." }
                 for folder in &library.folders {
-                    span { class: "path", "{folder.path}" }
+                    span { class: "path", "{plain_path(&folder.path)}" }
                 }
             }
-            button { "aria-label": "Scan {library.name}", disabled: library.folders.is_empty(), onclick: move |_| scan(), "Scan" }
+            // Nothing to check until there is a folder.
+            if !library.folders.is_empty() {
+                button { class: "quiet", "aria-label": "Check {library.name} for new files", onclick: move |_| scan(), "Check for new files" }
+                if library.media != "other" {
+                    button { class: "quiet", "aria-label": "Update details for {library.name}", disabled: library.scanning, onclick: move |_| refresh(), "Update details" }
+                }
+            }
             button { "aria-label": "Add folder to {library.name}", "aria-expanded": "{browsing}", onclick: move |_| browsing.toggle(), "Add folder" }
             button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(), "Edit" }
         }
         if library.scanning {
-            p { class: "notice", "Scanning… posters appear as they arrive." }
+            p { class: "notice", "Working… posters appear as they arrive." }
         }
         if library.media == "other" && !library.folders.is_empty() {
-            p { class: "notice", "No posters: press Edit and choose Movies, TV or Anime as the type." }
+            p { class: "notice", "To get posters, press Edit and say whether these are films, TV or anime." }
         }
         if !notice().is_empty() {
             p { class: "notice", role: "status", "{notice}" }
@@ -397,8 +418,8 @@ fn Shoko(api: Api, library: i64, scanning: bool, on_change: EventHandler<()>) ->
     };
 
     rsx! {
-        div { class: "shoko",
-            strong { "Shoko" }
+        details { class: "shoko", open: state.linked,
+            summary { "Shoko (optional, for anime)" }
             if state.linked {
                 p {
                     "Linked to {state.url}. "
@@ -412,7 +433,7 @@ fn Shoko(api: Api, library: i64, scanning: bool, on_change: EventHandler<()>) ->
                     p { class: "error", "Last sync failed: {why}" }
                 }
                 div { class: "row",
-                    label {
+                    label { class: "switch",
                         input {
                             r#type: "checkbox",
                             checked: state.groups,
@@ -420,7 +441,7 @@ fn Shoko(api: Api, library: i64, scanning: bool, on_change: EventHandler<()>) ->
                                 done(api().shoko_groups(library, e.checked()).await);
                             },
                         }
-                        " One show per Shoko group"
+                        "One show per Shoko group"
                     }
                     Confirm {
                         label: "Unlink",
@@ -461,7 +482,7 @@ fn FolderRow(
 ) -> Element {
     let api = use_signal(|| api);
     let id = folder.id;
-    let mut path = use_signal(|| folder.path.clone());
+    let mut path = use_signal(|| plain_path(&folder.path));
 
     let save = move || async move {
         match api().change_folder(library, id, path()).await {
@@ -479,7 +500,7 @@ fn FolderRow(
 
     rsx! {
         div { class: "row",
-            input { class: "grow", "aria-label": "Folder {folder.path}", value: "{path}", oninput: move |e| path.set(e.value()), onchange: move |_| save() }
+            input { class: "grow", "aria-label": "Folder {plain_path(&folder.path)}", value: "{path}", oninput: move |e| path.set(e.value()), onchange: move |_| save() }
             Confirm {
                 label: "Remove folder",
                 on_confirm: move |_| async move {
@@ -512,6 +533,11 @@ fn Confirm(label: String, on_confirm: EventHandler<()>) -> Element {
     }
 }
 
+/// Windows' long form of a path means nothing to a reader.
+fn plain_path(path: &str) -> String {
+    path.strip_prefix(r"\\?\").unwrap_or(path).to_string()
+}
+
 const SCHEDULES: [(i64, &str); 5] = [
     (0, "Off"),
     (15, "Every 15 minutes"),
@@ -529,8 +555,8 @@ fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
         return rsx! {};
     };
     rsx! {
-        label { class: "row",
-            "Scan for new files automatically"
+        label { class: "panel spread",
+            "Check for new files automatically"
             select {
                 "aria-label": "Automatic scanning",
                 onchange: move |e| async move {
@@ -552,7 +578,7 @@ const MEDIA_TYPES: [(&str, &str); 4] = [
     ("movies", "Movies"),
     ("tv", "TV"),
     ("anime", "Anime"),
-    ("other", "Other"),
+    ("other", "Other (no posters)"),
 ];
 
 #[component]

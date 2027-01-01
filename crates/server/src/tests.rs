@@ -803,6 +803,16 @@ async fn films_are_matched_and_choices_survive_rescans() {
         "The Matrix Reloaded"
     );
     assert_eq!(s.details(&token, &other).await["title"], "Holiday");
+    // So does updating the whole library at once.
+    let url = format!("/api/libraries/{library}/refresh");
+    let (status, _) = s.call("POST", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    s.scan(&token, library).await;
+    assert_eq!(
+        s.details(&token, &target).await["title"],
+        "The Matrix Reloaded"
+    );
+    assert_eq!(s.details(&token, &other).await["title"], "Holiday");
     // Asking for a refresh does go back to TMDB.
     let url = format!("/api/details/refresh?{target}");
     let (status, _) = s.call("POST", &url, &token, Value::Null).await;

@@ -190,6 +190,12 @@ impl Api {
         self.json(Method::POST, &path, None::<&()>).await
     }
 
+    /// Asks for a library's posters and descriptions afresh.
+    pub async fn refresh_library(&self, id: i64) -> Result<(), String> {
+        let path = format!("/api/libraries/{id}/refresh");
+        self.change(Method::POST, path, None::<&()>).await
+    }
+
     pub async fn add_and_scan(&self, library: &NewLibrary) -> Result<ScanReport, String> {
         let added: Library = self
             .json(Method::POST, "/api/libraries", Some(library))

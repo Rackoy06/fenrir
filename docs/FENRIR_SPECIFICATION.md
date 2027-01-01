@@ -1306,3 +1306,12 @@ clicking elsewhere opens its page (description, rating, cast, recommended).
 Where nothing can hover, as on a TV, clicking opens the page, which has Play.
 The full name is used wherever it fits; the single F only where it does not,
 such as app icons.
+
+## Addendum, 2027-01-01 (owner): layout and updating
+
+- Take layout and sizing cues from Plex's apps: poster size, library headers,
+  and a media page with large artwork washed behind it.
+- Simple yet sophisticated, immaculately styled, and understandable to someone
+  who is not technical.
+- A poster's episode-count badge is enough; no count is repeated under the title.
+- Metadata can be refreshed for a whole library, not only one item at a time.

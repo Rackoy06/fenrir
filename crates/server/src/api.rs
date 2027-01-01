@@ -897,7 +897,7 @@ pub async fn scan_all(app: &Shared) {
         if let Err(Failure(_, why)) = run_scan(app, id).await {
             eprintln!("automatic scan of library {id}: {why}");
         }
-        metadata::fetch_library(app, id).await;
+        metadata::fetch_library(app, id, false).await;
     }
 }
 

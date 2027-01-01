@@ -38,9 +38,9 @@ async function signIn(page) {
 const tilesReady = (page) => page.locator(".tile").nth(2).waitFor();
 const openShow = async (page) => {
   await page.locator(".tile", { hasText: "Aurora Test" }).locator("strong").click();
-  await page.locator(".tile", { hasText: "S01E03" }).waitFor();
+  await page.locator(".tile", { hasText: "Episode 3" }).waitFor();
   // The show's own Play button takes the focus as the page arrives.
-  await page.getByRole("button", { name: /^▶ (Play|Resume) S01E0/ }).waitFor();
+  await page.getByRole("button", { name: /^(Play|Resume) S1 E/ }).waitFor();
 };
 const goTo = (page, name) => page.getByRole("navigation").getByRole("button", { name }).click();
 
@@ -58,7 +58,7 @@ async function browseAndPlay(page, label) {
   ok(`${label}: right arrow moves focus`, (await focused()) === 1);
   // Enter opens the episode's page, where Play already has focus.
   await page.keyboard.press("Enter");
-  const play = page.getByRole("button", { name: /^▶ (Play|Resume)$/ });
+  const play = page.getByRole("button", { name: /^(Play|Resume)$/ });
   await play.waitFor();
   await page.waitForFunction(() => document.activeElement?.classList.contains("play"));
   await page.screenshot({ path: `${shots}/${label}-details.png` });
@@ -69,14 +69,14 @@ async function browseAndPlay(page, label) {
   await page.evaluate(() => document.getElementById("player").pause());
   await sleep(500);
   await page.keyboard.press("Escape");
-  await page.getByRole("button", { name: "▶ Resume" }).waitFor();
+  await page.getByRole("button", { name: "Resume" }).waitFor();
   await page.waitForFunction(() => document.activeElement?.classList.contains("play"));
   ok(`${label}: its page offers to resume`, true);
   await page.keyboard.press("Escape");
   await tilesReady(page);
   await sleep(500);
   ok(`${label}: focus returns to the same tile`, (await focused()) === 1);
-  ok(`${label}: progress shown`, (await page.locator(".tile").nth(1).locator("em").count()) === 1);
+  ok(`${label}: progress shown`, (await page.locator(".tile").nth(1).locator(".started").count()) === 1);
 }
 
 // The request a signed-in page would make.
@@ -100,15 +100,15 @@ async function metadata(page) {
   ok("details: the show has a description, rating and cast", true);
   await page.screenshot({ path: `${shots}/web-show.png` });
 
-  await page.locator(".tile", { hasText: "S01E03" }).locator("strong").click();
+  await page.locator(".tile", { hasText: "Episode 3" }).locator("strong").click();
   await page.getByText("The third episode.").waitFor();
-  await page.getByRole("button", { name: "✓ Mark watched" }).click();
+  await page.getByRole("button", { name: "Mark watched" }).click();
   await page.getByRole("button", { name: "Mark unwatched" }).waitFor();
   await page.getByRole("button", { name: "More options" }).click();
-  await page.getByRole("menuitem", { name: "Edit" }).click();
+  await page.getByRole("menuitem", { name: "Edit details" }).click();
   await page.getByLabel("Title").fill("Finale");
   await page.getByRole("button", { name: "Save" }).click();
-  await page.getByRole("heading", { name: "S01E03 · Finale" }).waitFor();
+  await page.getByRole("heading", { name: "Finale" }).waitFor();
   ok("details: an episode can be renamed", true);
   await page.getByRole("button", { name: "Back" }).click();
   await page.locator(".tile", { hasText: "Finale" }).locator(".tick").waitFor();
@@ -121,16 +121,22 @@ async function metadata(page) {
   const opacity = (locator) => locator.evaluate((e) => getComputedStyle(e).opacity);
   ok("posters: nothing over them until pointed at", (await opacity(first.locator(".quick"))) === "0");
   await first.hover();
-  const [tile, quick] = [await first.locator(".tile").boundingBox(), await first.locator(".quick").boundingBox()];
+  const [tile, quick] = [await first.locator(".poster").boundingBox(), await first.locator(".quick").boundingBox()];
   const centred = Math.abs(tile.x + tile.width / 2 - (quick.x + quick.width / 2)) < 2 && Math.abs(tile.y + tile.height / 2 - (quick.y + quick.height / 2)) < 2;
   ok("posters: Play appears in the middle", (await opacity(first.locator(".quick"))) === "1" && centred);
   await first.getByRole("button", { name: /^Options for/ }).click();
   await page.screenshot({ path: `${shots}/web-menu.png` });
-  await page.getByRole("menuitem", { name: "Edit" }).click();
+  await page.getByRole("menuitem", { name: "Edit details" }).click();
   await page.getByLabel("Title").waitFor();
   ok("posters: the menu goes straight to editing", true);
   await page.getByRole("button", { name: "Back" }).click();
   await tilesReady(page);
+
+  await page.getByRole("button", { name: "Library options" }).click();
+  await page.getByRole("menuitem", { name: "Update all details" }).click();
+  await page.getByText("Working…").waitFor({ state: "detached", timeout: 30000 });
+  await show.locator("img").waitFor();
+  ok("details: a whole library can be updated at once", (await page.locator(".error").count()) === 0);
 }
 
 // A film library: collections and recommendations.
@@ -168,6 +174,7 @@ async function shoko(page) {
   const nav = page.getByRole("navigation");
   await nav.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Edit Anime" }).click();
+  await page.getByText("Shoko (optional, for anime)").click();
   await page.getByLabel("Shoko address").fill(SHOKO);
   await page.getByRole("button", { name: "Link", exact: true }).click();
   await page.getByText("2 of 2 files recognised.").waitFor({ timeout: 20000 });
@@ -214,7 +221,7 @@ async function browser_(browser) {
     await tilesReady(page);
     ok("restart: account and library persisted", (await page.locator(".tile").count()) === 3);
     await openShow(page);
-    ok("restart: watch progress persisted", (await page.locator(".tile em").count()) === 1);
+    ok("restart: watch progress persisted", (await page.locator(".tile .started").count()) === 1);
     ok("restart: edited title persisted", (await page.locator(".tile", { hasText: "Finale" }).count()) === 1);
     if (EXPECT_BUILT_IN_KEY) {
       const key = await (await call(page, "GET", "/metadata/key")).json();
@@ -226,7 +233,7 @@ async function browser_(browser) {
   await page.screenshot({ path: `${shots}/web-signin.png` });
   await signIn(page);
   const nav = page.getByRole("navigation").getByRole("button");
-  await page.getByText("Choose a folder").waitFor();
+  await page.getByText("Tell Fenrir where").waitFor();
   ok("web: empty libraries are not in the sidebar", (await nav.allTextContents()).join() === "Settings");
   await nav.filter({ hasText: "Settings" }).click();
   const order = () => page.locator(".libraries > li strong:first-of-type").allTextContents();

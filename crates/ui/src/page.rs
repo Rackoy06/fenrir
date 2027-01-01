@@ -2,14 +2,15 @@
 //! of correcting it.
 
 use crate::api::Api;
+use crate::icons::{Icon, Svg};
 use dioxus::prelude::*;
 use fenrir_domain::api::*;
 
-/// An episode's number goes in front of its name.
-pub fn label(title: &str, season: Option<i64>, episode: Option<i64>) -> String {
-    match (season, episode) {
-        (Some(season), Some(episode)) => format!("S{season:02}E{episode:02} · {title}"),
-        _ => title.to_owned(),
+/// An episode's place, in words.
+pub fn episode_label(season: i64, episode: i64) -> String {
+    match season {
+        0 => format!("Special {episode}"),
+        _ => format!("Season {season}, Episode {episode}"),
     }
 }
 
@@ -21,6 +22,8 @@ pub enum Action {
     Edit,
     Refresh,
     Match,
+    /// Look for new files in a library.
+    Scan,
 }
 
 /// Where the viewer is, shared by everything that can take them elsewhere.
@@ -78,12 +81,12 @@ pub fn Menu(
             },
             button {
                 r#type: "button",
-                class: "dots",
+                class: "dots icon-only",
                 "aria-label": "{label}",
                 "aria-haspopup": "menu",
                 "aria-expanded": "{open}",
                 onclick: move |_| open.toggle(),
-                "⋮"
+                Svg { icon: Icon::More }
             }
             if open() {
                 div { class: "backdrop", onclick: move |_| open.set(false) }
@@ -172,17 +175,21 @@ pub fn Info(
         None => return rsx! { p { "Loading…" } },
     };
     let numbers = item().map_or((None, None), |i| (i.season, i.episode));
-    let heading = label(&found.title, numbers.0, numbers.1);
+    let heading = found.title.clone();
+    let place = match numbers {
+        (Some(season), Some(episode)) => Some(episode_label(season, episode)),
+        _ => None,
+    };
     let watched = found.watched;
     let position_ms = found.position_ms;
     let show_name = found.show.clone();
     let genres = found.genres.join(", ");
-    let mut entries = vec![(Action::Edit, "Edit")];
+    let mut entries = vec![(Action::Edit, "Edit details")];
     if found.kind != "other" {
-        entries.push((Action::Refresh, "Refresh metadata"));
+        entries.push((Action::Refresh, "Update details"));
     }
     if !found.shoko && matches!(found.kind.as_str(), "movie" | "show") {
-        entries.push((Action::Match, "Change match"));
+        entries.push((Action::Match, "Fix wrong match"));
     }
     // The film or episode itself, or the show's next one.
     let to_play = match item() {
@@ -197,13 +204,16 @@ pub fn Info(
         let verb = if i.position_ms > 0 { "Resume" } else { "Play" };
         match (item(), i.season, i.episode) {
             (None, Some(season), Some(episode)) => {
-                format!("▶ {verb} S{season:02}E{episode:02}")
+                format!("{verb} S{season} E{episode}")
             }
-            _ => format!("▶ {verb}"),
+            _ => verb.to_string(),
         }
     });
 
     rsx! {
+        if let Some(poster) = &found.poster {
+            div { class: "hero", "aria-hidden": "true", img { src: api().artwork(poster), alt: "" } }
+        }
         article { class: "info",
             if let Some(poster) = &found.poster {
                 img { class: if found.kind == "episode" { "art wide" } else { "art" }, src: api().artwork(poster), alt: "" }
@@ -212,6 +222,7 @@ pub fn Info(
                 h2 { "{heading}" }
                 p { class: "meta",
                     if let Some(name) = show_name { span { "{name}" } }
+                    if let Some(place) = place { span { "{place}" } }
                     if let Some(year) = found.year { span { "{year}" } }
                     if let Some(rating) = found.rating {
                         span { "aria-label": "Rating", "★ {rating:.1}" }
@@ -235,6 +246,7 @@ pub fn Info(
                                 }
                             },
                             onclick: move |_| playing.set(Some(to_play.clone())),
+                            Svg { icon: Icon::Play }
                             {play_text.clone().unwrap_or_default()}
                         }
                     }
@@ -245,7 +257,8 @@ pub fn Info(
                                 let progress = Progress { position_ms: 0, watched: !watched };
                                 done(api().save_progress(id, &progress).await);
                             },
-                            if watched { "Mark unwatched" } else { "✓ Mark watched" }
+                            Svg { icon: Icon::Check }
+                            if watched { "Mark unwatched" } else { "Mark watched" }
                         }
                     }
                     if is_admin {
@@ -265,6 +278,7 @@ pub fn Info(
                     }
                 }
                 if panel() == Some(Action::Match) {
+                    p { class: "hint", "Pick the right title below." }
                     Matcher {
                         api: api(),
                         target: target(),
@@ -324,8 +338,12 @@ pub fn Similar(api: Api, target: Target, nav: Nav) -> Element {
                             let item = item.clone();
                             move |_| nav.open(item.clone())
                         },
-                        if let Some(poster) = &item.poster {
-                            img { src: api().artwork(poster), alt: "", loading: "lazy" }
+                        span { class: "poster",
+                            if let Some(poster) = &item.poster {
+                                img { src: api().artwork(poster), alt: "", loading: "lazy" }
+                            } else {
+                                span { class: "stand-in", "{item.title}" }
+                            }
                         }
                         span { class: "caption",
                             strong { "{item.title}" }
@@ -390,7 +408,7 @@ fn Matcher(
                     e.prevent_default();
                     query.set(typed());
                 },
-                input { class: "grow", "aria-label": "Search TMDB", value: "{typed}", oninput: move |e| typed.set(e.value()) }
+                input { class: "grow", "aria-label": "Search for the title", value: "{typed}", oninput: move |e| typed.set(e.value()) }
                 button { r#type: "submit", "Search" }
                 button { r#type: "button", onclick: move |_| on_cancel.call(()), "Cancel" }
             }
