@@ -1252,6 +1252,8 @@ A first-class design requirement on **every** player app: PC, web, mobile and TV
   always works.
 - Presets can be exported and imported, including onto a different server.
   They carry settings only: no credentials, server-specific IDs or watch history.
+- Users can change the colours of the Fenrir logo, but cannot remove it or
+  replace it with their own. This applies to presets and custom styling too.
 
 Design direction (proposed by the agents, not yet built): a versioned,
 platform-neutral appearance and layout schema in the client core, applied by
