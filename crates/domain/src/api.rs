@@ -247,6 +247,11 @@ pub struct MatchChoice {
 pub struct KeyStatus {
     pub built_in: bool,
     pub own: bool,
+    /// Whether shows TMDB lacks can be looked for on TheTVDB, and with whose key.
+    #[serde(default)]
+    pub tvdb: bool,
+    #[serde(default)]
+    pub tvdb_own: bool,
     /// Why the last fetch stopped short.
     pub problem: Option<String>,
     /// Films and shows that have a poster, out of all that could.
@@ -258,6 +263,15 @@ pub struct KeyStatus {
 pub struct OwnKey {
     /// Empty removes it.
     pub key: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TvdbKey {
+    /// Empty removes it.
+    pub key: String,
+    /// Only some keys need one.
+    #[serde(default)]
+    pub pin: String,
 }
 
 /// Signing in to a Shoko server. Only the key Shoko returns is kept.

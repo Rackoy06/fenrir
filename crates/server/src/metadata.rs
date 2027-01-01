@@ -25,6 +25,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/libraries/{id}/refresh", post(refresh_library))
         .route("/api/artwork/{name}", get(artwork))
         .route("/api/metadata/key", get(key_status).put(save_key))
+        .route("/api/metadata/tvdb", axum::routing::put(save_tvdb_key))
 }
 
 /// Lookups in flight together, well within what TMDB allows.
@@ -56,12 +57,26 @@ impl Failures {
 }
 
 fn client(app: &Shared) -> Result<Client, Error> {
-    let own = own_key(&app.db()).unwrap_or_default();
-    Client::new(&app.tmdb, own)
+    let (own, tvdb, pin) = {
+        let db = app.db();
+        let saved = |name| secret(&db, name).unwrap_or_default();
+        (saved("tmdb"), saved("tvdb"), saved("tvdb_pin"))
+    };
+    let mut config = app.tmdb.clone();
+    // A key of the owner's own brings its own PIN, or none.
+    if tvdb.is_some() {
+        config.tvdb.key = tvdb;
+        config.tvdb.pin = pin;
+    }
+    Client::new(&config, own)
 }
 
 fn own_key(db: &Connection) -> rusqlite::Result<Option<String>> {
-    db.query_row("SELECT value FROM secrets WHERE key = 'tmdb'", [], |r| {
+    secret(db, "tmdb")
+}
+
+fn secret(db: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
+    db.query_row("SELECT value FROM secrets WHERE key = ?1", [name], |r| {
         r.get(0)
     })
     .optional()
@@ -1172,6 +1187,8 @@ async fn key_status(State(app): State<Shared>, _: Admin) -> Reply<Json<KeyStatus
     Ok(Json(KeyStatus {
         built_in: app.tmdb.key.is_some(),
         own: own_key(&db)?.is_some(),
+        tvdb: app.tmdb.tvdb.key.is_some() || secret(&db, "tvdb")?.is_some(),
+        tvdb_own: secret(&db, "tvdb")?.is_some(),
         problem: app
             .problem
             .lock()
@@ -1212,6 +1229,57 @@ async fn save_key(
     // Posters appear without anything else to press.
     for library in libraries {
         fetch_in_background(&app, library);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Saves the owner's TheTVDB key after signing in with it, or removes it.
+async fn save_tvdb_key(
+    State(app): State<Shared>,
+    _: Admin,
+    Json(body): Json<TvdbKey>,
+) -> Reply<StatusCode> {
+    let (key, pin) = (body.key.trim().to_owned(), body.pin.trim().to_owned());
+    let bad = |text: &String| text.len() > 200 || !text.bytes().all(|b| b.is_ascii_graphic());
+    if bad(&key) || bad(&pin) {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "that is not a TheTVDB key",
+        ));
+    }
+    if !key.is_empty() {
+        let mut config = app.tmdb.tvdb.clone();
+        config.key = Some(key.clone());
+        config.pin = Some(pin.clone()).filter(|p| !p.is_empty());
+        let client = crate::tvdb::Client::new(&config, reqwest::Client::new());
+        client.ok_or(Error::Tvdb)?.sign_in().await?;
+    }
+    let libraries: Vec<i64> = {
+        let db = app.db();
+        for (name, value) in [("tvdb", &key), ("tvdb_pin", &pin)] {
+            if value.is_empty() {
+                db.execute("DELETE FROM secrets WHERE key = ?1", [name])?;
+            } else {
+                db.execute(
+                    "INSERT INTO secrets (key, value) VALUES (?1, ?2)
+                     ON CONFLICT DO UPDATE SET value = excluded.value",
+                    [name, value],
+                )?;
+            }
+        }
+        db.prepare(
+            "SELECT DISTINCT f.library_id FROM folders f JOIN libraries l ON l.id = f.library_id
+             WHERE l.media IN ('tv', 'anime')",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?
+    };
+    // Shows that were not found are looked for again.
+    if !key.is_empty() {
+        for library in libraries {
+            let app = app.clone();
+            tokio::spawn(async move { fetch_library(&app, library, true).await });
+        }
     }
     Ok(StatusCode::NO_CONTENT)
 }

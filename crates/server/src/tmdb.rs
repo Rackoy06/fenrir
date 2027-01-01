@@ -1,6 +1,7 @@
 //! The little of The Movie Database's API that Fenrir uses, and the guessing of
 //! what a file is from its name.
 
+use crate::tvdb;
 use fenrir_domain::api::Person;
 use serde_json::Value;
 use std::time::Duration;
@@ -13,6 +14,8 @@ pub struct Config {
     pub api: String,
     pub images: String,
     pub key: Option<String>,
+    /// For shows TMDB does not have.
+    pub tvdb: tvdb::Config,
 }
 
 impl Config {
@@ -24,6 +27,7 @@ impl Config {
                 .unwrap_or_else(|| "https://image.tmdb.org/t/p".into()),
             key: var("FENRIR_TMDB_KEY")
                 .or_else(|| BUILT_IN_KEY.filter(|k| !k.is_empty()).map(str::to_owned)),
+            tvdb: tvdb::Config::from_env(),
         }
     }
 }
@@ -62,6 +66,8 @@ pub enum Error {
     NoKey,
     BadKey,
     Unreachable,
+    /// TheTVDB would not answer, or refused the key.
+    Tvdb,
 }
 
 impl Error {
@@ -70,6 +76,7 @@ impl Error {
             Error::NoKey => "no TMDB key is set",
             Error::BadKey => "TMDB refused the key",
             Error::Unreachable => "cannot reach TMDB",
+            Error::Tvdb => "TheTVDB could not be reached or refused the key",
         }
     }
 }
@@ -78,6 +85,9 @@ impl Error {
 pub fn image_name(path: &str) -> Option<String> {
     let name = path.strip_prefix('/').unwrap_or(path);
     let (stem, extension) = name.split_once('.')?;
+    if stem.starts_with("tvdb") {
+        return tvdb::image_path(name).map(|_| name.to_owned());
+    }
     let plain = !stem.is_empty()
         && stem.len() <= 80
         && stem.bytes().all(|b| b.is_ascii_alphanumeric())
@@ -194,7 +204,25 @@ impl Client {
         self.get("/configuration", &[]).await.map(drop)
     }
 
+    fn tvdb(&self) -> Option<tvdb::Client> {
+        tvdb::Client::new(&self.config.tvdb, self.http.clone())
+    }
+
+    /// TMDB's matches, or TheTVDB's for a show TMDB does not know.
     pub async fn search(
+        &self,
+        kind: Kind,
+        query: &str,
+        year: Option<i64>,
+    ) -> Result<Vec<Found>, Error> {
+        let found = self.search_tmdb(kind, query, year).await?;
+        match self.tvdb() {
+            Some(tvdb) if found.is_empty() && kind == Kind::Tv => tvdb.search(query, year).await,
+            _ => Ok(found),
+        }
+    }
+
+    async fn search_tmdb(
         &self,
         kind: Kind,
         query: &str,
@@ -225,8 +253,12 @@ impl Client {
         if query.is_empty() {
             return Ok(None);
         }
-        let mut results = self.search(kind, query, year).await?;
+        // TMDB, with and without the year, before anywhere else is asked.
+        let mut results = self.search_tmdb(kind, query, year).await?;
         if results.is_empty() && year.is_some() {
+            results = self.search_tmdb(kind, query, None).await?;
+        }
+        if results.is_empty() {
             results = self.search(kind, query, None).await?;
         }
         let Some(first) = results.into_iter().next() else {
@@ -237,6 +269,12 @@ impl Client {
     }
 
     pub async fn by_id(&self, kind: Kind, id: i64) -> Result<Option<Found>, Error> {
+        if id < 0 {
+            return match self.tvdb() {
+                Some(tvdb) if kind == Kind::Tv => tvdb.series(id).await,
+                _ => Ok(None),
+            };
+        }
         let (path, credits) = match kind {
             Kind::Movie => (format!("/movie/{id}"), "credits,recommendations"),
             Kind::Tv => (format!("/tv/{id}"), "aggregate_credits,recommendations"),
@@ -247,6 +285,12 @@ impl Client {
 
     /// The episodes of one season, each with its number.
     pub async fn season(&self, show: i64, season: i64) -> Result<Vec<(i64, Found)>, Error> {
+        if show < 0 {
+            return match self.tvdb() {
+                Some(tvdb) => tvdb.season(show, season).await,
+                None => Ok(Vec::new()),
+            };
+        }
         let path = format!("/tv/{show}/season/{season}");
         let reply = self.get(&path, &[]).await?.unwrap_or_default();
         Ok(reply["episodes"]
@@ -260,7 +304,10 @@ impl Client {
     }
 
     pub async fn image(&self, name: &str) -> Result<Vec<u8>, Error> {
-        let url = format!("{}/w500/{name}", self.config.images);
+        let url = match tvdb::image_path(name) {
+            Some(path) => format!("{}{path}", self.config.tvdb.images),
+            None => format!("{}/w500/{name}", self.config.images),
+        };
         let response = self
             .http
             .get(url)

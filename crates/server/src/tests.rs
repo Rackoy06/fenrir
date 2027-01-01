@@ -21,6 +21,7 @@ fn server() -> Server {
         api: String::new(),
         images: String::new(),
         key: None,
+        tvdb: Default::default(),
     })
 }
 
@@ -674,7 +675,24 @@ async fn fake_tmdb() -> String {
 
     let handler = |Query(q): Query<HashMap<String, String>>, request: Request| async move {
         // Images need no key.
-        let image = request.uri().path().starts_with("/w500/");
+        let path = request.uri().path();
+        // TheTVDB stands in here too, knowing one show that TMDB does not.
+        if let Some(path) = path.strip_prefix("/tvdb") {
+            let season = q.get("page").map(String::as_str) == Some("0");
+            return axum::Json(match path {
+                "/login" => json!({"data": {"token": "t"}}),
+                "/search" if q.get("query").is_some_and(|q| q == "Motoring") => {
+                    json!({"data": [{"tvdb_id": "9", "name": "Motoring"}]})
+                }
+                "/series/9/extended" => json!({"data": {"name": "Motoring",
+                    "overview": "Cars.", "image": "/banners/m.jpg"}}),
+                "/series/9/episodes/default" if season => json!({"data": {"episodes": [
+                    {"id": 91, "seasonNumber": 1, "number": 1, "name": "First Lap"}]}}),
+                _ => json!({"data": []}),
+            })
+            .into_response();
+        }
+        let image = path.starts_with("/w500/") || path.starts_with("/banners/");
         if !image && q.get("api_key").map(String::as_str) != Some("test-key") {
             return StatusCode::UNAUTHORIZED.into_response();
         }
@@ -707,7 +725,9 @@ async fn fake_tmdb() -> String {
                 {"id": 71, "episode_number": 1, "name": "Zebra", "still_path": "/still.jpg"},
                 {"id": 72, "episode_number": 2, "name": "Aardvark"},
             ]}),
-            "/w500/film.jpg" | "/w500/neo.jpg" => return "poster".into_response(),
+            "/w500/film.jpg" | "/w500/neo.jpg" | "/banners/m.jpg" => {
+                return "poster".into_response();
+            }
             "/configuration" => json!({}),
             _ => json!({"results": []}),
         };
@@ -722,6 +742,12 @@ async fn fake_tmdb() -> String {
 async fn with_metadata() -> Server {
     let address = fake_tmdb().await;
     server_with(tmdb::Config {
+        tvdb: crate::tvdb::Config {
+            api: format!("{address}/tvdb"),
+            images: format!("{address}/"),
+            key: Some("tvdb-key".into()),
+            pin: None,
+        },
         api: address.clone(),
         images: address,
         key: Some("test-key".into()),
@@ -1147,4 +1173,23 @@ async fn continue_watching_offers_what_comes_next() {
     let url = format!("/api/items/{second}/progress");
     s.call("PUT", &url, &token, done).await;
     assert_eq!(next().await.1, json!([]));
+}
+
+#[tokio::test]
+async fn a_show_tmdb_lacks_comes_from_tvdb() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("Motoring/Motoring S01E01.mkv", b"one");
+    let library = s.fetched(&token, "tv").await;
+    let show = s
+        .details(&token, &format!("library={library}&series=Motoring"))
+        .await;
+    assert_eq!(show["overview"], "Cars.");
+    let poster = show["poster"].as_str().unwrap();
+    let (status, _) = s
+        .call("GET", &format!("/api/artwork/{poster}"), "", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let items = s.items(&token).await;
+    assert_eq!(items[0]["title"], "First Lap");
 }

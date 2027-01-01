@@ -193,6 +193,20 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
         status.restart();
         on_change.call(());
     };
+    let mut tvdb = use_signal(String::new);
+    let mut pin = use_signal(String::new);
+    let save_tvdb = move |key: String, pin_given: String| async move {
+        match api().save_tvdb_key(key, pin_given).await {
+            Ok(()) => {
+                tvdb.set(String::new());
+                pin.set(String::new());
+                notice.set("Saved".into());
+            }
+            Err(e) => notice.set(format!("Not saved: {e}")),
+        }
+        status.restart();
+        on_change.call(());
+    };
     // The logo is served with the web files.
     let logo = format!("{}/tmdb.svg", api().server.trim_end_matches('/'));
 
@@ -234,6 +248,44 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
                 }
             }
             if let Some(Ok(status)) = status() {
+                details {
+                    summary {
+                        if status.tvdb {
+                            "Shows TMDB does not have come from TheTVDB"
+                        } else {
+                            "Add TheTVDB for shows TMDB does not have"
+                        }
+                    }
+                    div { class: "row",
+                        input {
+                            class: "grow",
+                            r#type: "password",
+                            autocomplete: "off",
+                            "aria-label": "TheTVDB key",
+                            placeholder: "TheTVDB API key",
+                            value: "{tvdb}",
+                            oninput: move |e| tvdb.set(e.value()),
+                        }
+                        input {
+                            r#type: "password",
+                            autocomplete: "off",
+                            "aria-label": "TheTVDB PIN",
+                            placeholder: "PIN, if your key has one",
+                            value: "{pin}",
+                            oninput: move |e| pin.set(e.value()),
+                        }
+                        button {
+                            disabled: tvdb().trim().is_empty(),
+                            onclick: move |_| save_tvdb(tvdb(), pin()),
+                            "Save"
+                        }
+                        if status.tvdb_own {
+                            button { onclick: move |_| save_tvdb(String::new(), String::new()), "Remove my key" }
+                        }
+                    }
+                }
+            }
+            if let Some(Ok(status)) = status() {
                 if status.total > 0 {
                     p { "{status.with_posters} of {status.total} films and shows have posters." }
                 }
@@ -245,6 +297,13 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
             p { class: "attribution",
                 img { src: "{logo}", alt: "The Movie Database (TMDB)" }
                 small { "This product uses the TMDB API but is not endorsed or certified by TMDB." }
+            }
+            if status().is_some_and(|s| s.is_ok_and(|s| s.tvdb)) {
+                p { class: "attribution",
+                    small {
+                        "Metadata for some shows is provided by TheTVDB (thetvdb.com). Please consider adding missing information or subscribing."
+                    }
+                }
             }
         }
     }

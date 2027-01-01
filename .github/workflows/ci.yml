@@ -48,7 +48,8 @@ jobs:
         env:
           # Empty in forks, which then build without posters built in.
           TMDB_API_KEY: ${{ secrets.TMDB_API_KEY }}
-        run: docker build --secret id=tmdb_key,env=TMDB_API_KEY -f deploy/Dockerfile -t fenrir-server:local .
+          TVDB_API_KEY: ${{ secrets.TVDB_API_KEY }}
+        run: docker build --secret id=tmdb_key,env=TMDB_API_KEY --secret id=tvdb_key,env=TVDB_API_KEY -f deploy/Dockerfile -t fenrir-server:local .
       - name: Start the container against a stand-in for TMDB
         env:
           FENRIR_TMDB_URL: http://host.docker.internal:8948/3

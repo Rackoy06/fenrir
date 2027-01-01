@@ -11,6 +11,7 @@ mod subtitles;
 #[cfg(test)]
 mod tests;
 mod tmdb;
+mod tvdb;
 
 use std::path::PathBuf;
 

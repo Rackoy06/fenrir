@@ -304,6 +304,12 @@ impl Api {
         self.change(Method::PUT, path, Some(&OwnKey { key })).await
     }
 
+    pub async fn save_tvdb_key(&self, key: String, pin: String) -> Result<(), String> {
+        let path = "/api/metadata/tvdb".into();
+        self.change(Method::PUT, path, Some(&TvdbKey { key, pin }))
+            .await
+    }
+
     pub async fn shoko(&self, library: i64) -> Result<ShokoStatus, String> {
         let path = format!("/api/libraries/{library}/shoko");
         self.json(Method::GET, &path, None::<&()>).await

@@ -7,8 +7,9 @@ WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates crates
 # The key for posters and descriptions is a build secret, not part of the source.
-RUN --mount=type=secret,id=tmdb_key \
-    FENRIR_TMDB_KEY="$(cat /run/secrets/tmdb_key 2>/dev/null)" cargo build --release --locked -p fenrir-server
+RUN --mount=type=secret,id=tmdb_key --mount=type=secret,id=tvdb_key \
+    FENRIR_TMDB_KEY="$(cat /run/secrets/tmdb_key 2>/dev/null)" \
+    FENRIR_TVDB_KEY="$(cat /run/secrets/tvdb_key 2>/dev/null)" cargo build --release --locked -p fenrir-server
 RUN cargo build --release --locked -p fenrir-ui --features web --target wasm32-unknown-unknown
 RUN wasm-bindgen --target web --no-typescript --out-dir /web --out-name fenrir target/wasm32-unknown-unknown/release/fenrir.wasm
 RUN cp -r crates/ui/web/. /web/ && mkdir /config
