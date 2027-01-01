@@ -14,7 +14,6 @@ pub fn Settings(
     let api = use_signal(|| api);
     let mut notice = use_signal(String::new);
     let mut name = use_signal(String::new);
-    let mut path = use_signal(String::new);
     let mut media = use_signal(|| "movies".to_string());
     let mut browsing = use_signal(|| false);
     // Position of the library being dragged.
@@ -33,21 +32,26 @@ pub fn Settings(
         }
         on_change.call(());
     };
-    let add = move |event: FormEvent| async move {
-        event.prevent_default();
+    let add = move |path: String| async move {
+        // Without a name, the folder's own name will do.
+        let typed = name().trim().to_owned();
+        let folder_name = path.rsplit(['/', '\\']).find(|part| !part.is_empty());
         let library = NewLibrary {
-            name: name(),
+            name: if typed.is_empty() {
+                folder_name.unwrap_or("Library").to_owned()
+            } else {
+                typed
+            },
             media: Some(media()),
-            path: path(),
+            path,
         };
         notice.set("Scanning…".into());
         match api().add_and_scan(&library).await {
             Ok(r) => {
                 name.set(String::new());
-                path.set(String::new());
                 notice.set(format!("Added {} files", r.added));
             }
-            Err(e) => notice.set(e),
+            Err(e) => notice.set(format!("Not added: {e}")),
         }
         on_change.call(());
     };
@@ -144,20 +148,18 @@ pub fn Settings(
         }
         if is_admin {
             h3 { "Add another library" }
-            form { class: "row settings-form", onsubmit: add,
-                input { placeholder: "Name", value: "{name}", oninput: move |e| name.set(e.value()) }
+            div { class: "row settings-form",
+                input { placeholder: "Name (optional)", value: "{name}", oninput: move |e| name.set(e.value()) }
                 MediaSelect { label: "Type of library", value: media(), on_pick: move |v| media.set(v) }
-                input { class: "grow", placeholder: "Folder on the server, e.g. /media/anime", value: "{path}", oninput: move |e| path.set(e.value()) }
-                button { r#type: "button", "aria-label": "Browse for the new library", onclick: move |_| browsing.toggle(), "Browse" }
-                button { r#type: "submit", "Add library" }
+                button { r#type: "button", "aria-label": "Choose a folder for the new library", onclick: move |_| browsing.toggle(), "Choose folder" }
             }
             if browsing() {
                 Picker {
                     api: api(),
-                    start: path(),
-                    on_pick: move |picked| {
-                        path.set(picked);
+                    start: "",
+                    on_pick: move |picked| async move {
                         browsing.set(false);
+                        add(picked).await;
                     },
                     on_close: move |_| browsing.set(false),
                 }
@@ -177,7 +179,6 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
     let mut open = use_signal(|| false);
     let mut name = use_signal(|| library.name.clone());
     let mut media = use_signal(|| library.media.clone());
-    let mut added = use_signal(String::new);
 
     // Every change to folders is followed by a scan, so it shows at once.
     let scan = move || async move {
@@ -192,32 +193,26 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
         }
         on_change.call(());
     };
-    let rename = move |event: FormEvent| async move {
-        event.prevent_default();
+    let save_details = move || async move {
         let edit = LibraryEdit {
             name: name(),
             media: Some(media()),
         };
         match api().edit_library(id, edit).await {
             Ok(()) => notice.set("Saved".into()),
-            Err(e) => notice.set(e),
+            Err(e) => notice.set(format!("Not saved: {e}")),
         }
         on_change.call(());
     };
     let add_path = move |folder: String| async move {
         match api().add_folder(id, folder).await {
             Ok(()) => {
-                added.set(String::new());
                 // Show the saved folder at once; the scan can take a long time.
                 on_change.call(());
                 scan().await;
             }
             Err(e) => notice.set(format!("Not saved: {e}")),
         }
-    };
-    let add = move |event: FormEvent| async move {
-        event.prevent_default();
-        add_path(added()).await;
     };
 
     rsx! {
@@ -229,9 +224,8 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
                 }
             }
             button { "aria-label": "Scan {library.name}", disabled: library.folders.is_empty(), onclick: move |_| scan(), "Scan" }
-            button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(),
-                if library.folders.is_empty() { "Add folder" } else { "Edit" }
-            }
+            button { "aria-label": "Add folder to {library.name}", "aria-expanded": "{browsing}", onclick: move |_| browsing.toggle(), "Add folder" }
+            button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(), "Edit" }
         }
         if library.scanning {
             p { class: "notice", "Scanning… new items appear when it finishes." }
@@ -239,33 +233,41 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
         if !notice().is_empty() {
             p { class: "notice", role: "status", "{notice}" }
         }
+        if browsing() {
+            Picker {
+                api: api(),
+                start: "",
+                on_pick: move |picked| async move {
+                    browsing.set(false);
+                    add_path(picked).await;
+                },
+                on_close: move |_| browsing.set(false),
+            }
+        }
         if open() {
             div { class: "editor",
-                form { class: "row", onsubmit: rename,
-                    input { class: "grow", "aria-label": "{library.name} name", value: "{name}", oninput: move |e| name.set(e.value()) }
-                    if library.kind == "custom" {
-                        MediaSelect { label: "{library.name} type", value: media(), on_pick: move |v| media.set(v) }
+                div { class: "row",
+                    input {
+                        class: "grow",
+                        "aria-label": "{library.name} name",
+                        value: "{name}",
+                        oninput: move |e| name.set(e.value()),
+                        // Saves on Enter or on leaving the field.
+                        onchange: move |_| save_details(),
                     }
-                    button { r#type: "submit", "aria-label": "Save details of {library.name}", "Save name" }
+                    if library.kind == "custom" {
+                        MediaSelect {
+                            label: "{library.name} type",
+                            value: media(),
+                            on_pick: move |v| async move {
+                                media.set(v);
+                                save_details().await;
+                            },
+                        }
+                    }
                 }
                 for folder in library.folders.clone() {
                     FolderRow { key: "{folder.id}", api: api(), library: id, folder, notice, on_change }
-                }
-                form { class: "row", onsubmit: add,
-                    input { class: "grow", "aria-label": "{library.name} folder", placeholder: "Folder on the server, e.g. /media/{library.media}", value: "{added}", oninput: move |e| added.set(e.value()) }
-                    button { r#type: "button", "aria-label": "Browse for {library.name}", onclick: move |_| browsing.toggle(), "Browse" }
-                    button { r#type: "submit", "aria-label": "Add folder to {library.name}", "Add folder" }
-                }
-                if browsing() {
-                    Picker {
-                        api: api(),
-                        start: added(),
-                        on_pick: move |picked| async move {
-                            browsing.set(false);
-                            add_path(picked).await;
-                        },
-                        on_close: move |_| browsing.set(false),
-                    }
                 }
                 if library.media == "anime" {
                     p { strong { "Shoko" } ": linking for metadata and ordering is not built yet." }
@@ -299,8 +301,7 @@ fn FolderRow(
     let id = folder.id;
     let mut path = use_signal(|| folder.path.clone());
 
-    let save = move |event: FormEvent| async move {
-        event.prevent_default();
+    let save = move || async move {
         match api().change_folder(library, id, path()).await {
             Ok(()) => {
                 notice.set("Scanning…".into());
@@ -309,15 +310,14 @@ fn FolderRow(
                     Err(e) => notice.set(e),
                 }
             }
-            Err(e) => notice.set(e),
+            Err(e) => notice.set(format!("Not saved: {e}")),
         }
         on_change.call(());
     };
 
     rsx! {
-        form { class: "row", onsubmit: save,
-            input { class: "grow", "aria-label": "Folder {folder.path}", value: "{path}", oninput: move |e| path.set(e.value()) }
-            button { r#type: "submit", "Save" }
+        div { class: "row",
+            input { class: "grow", "aria-label": "Folder {folder.path}", value: "{path}", oninput: move |e| path.set(e.value()), onchange: move |_| save() }
             Confirm {
                 label: "Remove folder",
                 on_confirm: move |_| async move {
@@ -404,7 +404,7 @@ fn MediaSelect(label: String, value: String, on_pick: EventHandler<String>) -> E
     }
 }
 
-/// Walks the server's folders. Typing a path first starts there.
+/// Walks the server's folders, or takes a pasted path.
 #[component]
 fn Picker(
     api: Api,
@@ -414,35 +414,57 @@ fn Picker(
 ) -> Element {
     let api = use_signal(|| api);
     let mut path = use_signal(|| start.clone());
-    let listing = use_resource(move || async move { api().browse(&path()).await });
+    let mut typed = use_signal(|| start.clone());
+    // What the user typed must not be overwritten by a listing arriving late.
+    let mut edited = use_signal(|| false);
+    let mut go = move |next: String| {
+        edited.set(false);
+        path.set(next);
+    };
+    let listing = use_resource(move || async move {
+        let found = api().browse(&path()).await;
+        if let Ok(found) = &found
+            && !*edited.peek()
+        {
+            typed.set(found.path.clone());
+        }
+        found
+    });
 
     rsx! {
         div { class: "picker",
+            form { class: "row",
+                onsubmit: move |e: FormEvent| {
+                    e.prevent_default();
+                    go(typed());
+                },
+                input { class: "grow", "aria-label": "Folder path", placeholder: "Paste a path, or pick below", value: "{typed}", oninput: move |e| {
+                    edited.set(true);
+                    typed.set(e.value());
+                } }
+                button { r#type: "button", class: "primary", onclick: move |_| on_pick.call(typed()), "Use this folder" }
+                button { r#type: "button", onclick: move |_| on_close.call(()), "Cancel" }
+            }
             match listing() {
                 None => rsx! { p { "Loading…" } },
                 Some(Err(e)) => rsx! {
                     p { class: "error", "{e}" }
-                    button { r#type: "button", onclick: move |_| path.set(String::new()), "Start again" }
+                    button { r#type: "button", onclick: move |_| go(String::new()), "Start again" }
                 },
                 Some(Ok(found)) => rsx! {
-                    div { class: "row",
-                        span { class: "grow path", "{found.path}" }
-                        if let Some(parent) = found.parent.clone() {
-                            button { r#type: "button", onclick: move |_| path.set(parent.clone()), "Up" }
-                        }
-                        button { r#type: "button", class: "primary", onclick: move |_| on_pick.call(found.path.clone()), "Use this folder" }
-                    }
                     ul {
+                        if let Some(parent) = found.parent.clone() {
+                            li { button { r#type: "button", onclick: move |_| go(parent.clone()), "⬑ Up" } }
+                        }
                         if found.folders.is_empty() { li { "No folders inside this one." } }
                         for folder in found.folders.clone() {
                             li { key: "{folder.path}",
-                                button { r#type: "button", onclick: move |_| path.set(folder.path.clone()), "{folder.name}" }
+                                button { r#type: "button", onclick: move |_| go(folder.path.clone()), "{folder.name}" }
                             }
                         }
                     }
                 },
             }
-            button { r#type: "button", onclick: move |_| on_close.call(()), "Cancel" }
         }
     }
 }

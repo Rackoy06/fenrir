@@ -1280,3 +1280,10 @@ the sidebar only once it has a folder.
 The default is dark. There is no separate light theme or light/dark switch
 (this replaces "light and dark themes" in section 8); people who want other
 colours set them through customisation.
+
+## Addendum, 2027-01-01 (owner): ease of use
+
+Ease of use is a priority in everything, settings especially: keep the number of
+presses to a minimum. Save changes as they are made rather than behind a Save
+button, and go straight to the thing the user asked for. Removing something that
+loses watch history still asks for confirmation.

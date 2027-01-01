@@ -75,19 +75,22 @@ async function browser_(browser) {
   const order = () => page.locator(".libraries > li strong:first-of-type").allTextContents();
   await page.locator(".libraries > li").nth(2).waitFor();
   ok("web: default libraries", (await order()).join() === "Movies,TV,Anime");
-  await page.getByRole("button", { name: "Edit TV" }).click();
-  await page.getByLabel("TV folder").fill("/no/such/folder");
-  await page.getByRole("button", { name: "Add folder to TV" }).click();
+  const addToTv = page.getByRole("button", { name: "Add folder to TV" });
+  await addToTv.click();
+  await page.getByLabel("Folder path").fill("/no/such/folder");
+  await page.getByRole("button", { name: "Use this folder" }).click();
   await page.getByText("Not saved: not a readable directory").waitFor();
   ok("web: a bad folder says why", true);
   // The browser logs that one refusal; it was asked for.
   await sleep(300);
   ok("web: only the expected refusal so far", errors.length === 1 && errors[0].includes("/folders"));
   errors.length = 0;
-  // Start one level up and pick the folder from the list.
-  await page.getByLabel("TV folder").fill(path.posix.dirname(MEDIA));
-  await page.getByRole("button", { name: "Browse for TV" }).click();
+  // Go one level above and pick the folder from the list.
+  await addToTv.click();
+  await page.getByLabel("Folder path").fill(path.posix.dirname(MEDIA));
+  await page.getByLabel("Folder path").press("Enter");
   await page.locator(".picker").getByRole("button", { name: path.posix.basename(MEDIA), exact: true }).click();
+  await page.getByText("Aurora Test").first().waitFor();
   await page.screenshot({ path: `${shots}/web-picker.png` });
   await page.getByRole("button", { name: "Use this folder" }).click();
   await page.getByText("Added 5 files").waitFor();
@@ -180,7 +183,7 @@ async function desktop() {
     await browser_(browser);
     if (DESKTOP_EXE) await desktop();
   } catch (e) {
-    ok("run: " + e.message.split("\n")[0], false);
+    ok("run: " + e.message.split("\n").slice(0, 8).join(" / "), false);
   } finally {
     await browser.close();
   }
