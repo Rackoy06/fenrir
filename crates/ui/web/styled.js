@@ -11,21 +11,23 @@
         script.onerror = () => { loading = null; reject(); };
         document.head.appendChild(script);
     });
-    let wanted = null, drawing = null;
+    let wanted = null, drawing = null, ready = false;
     const stop = () => {
         wanted = null;
+        ready = false;
         try { drawing?.dispose(); } catch {}
         drawing = null;
     };
-    // The video alone going full screen leaves the drawing behind, so the text
-    // track takes over. Safari says so in its own way.
-    const follow = (video, alone) => { if (video && drawing) plain(video, alone ? 'showing' : 'hidden'); };
-    document.addEventListener('fullscreenchange', () => {
+    // The text track shows until the drawing is ready, and whenever the video
+    // alone is full screen, which leaves the drawing behind.
+    const update = () => {
         const video = document.getElementById('player');
-        follow(video, document.fullscreenElement === video);
-    });
-    for (const [event, alone] of [['webkitbeginfullscreen', true], ['webkitendfullscreen', false]]) {
-        document.addEventListener(event, (e) => follow(e.target, alone), true);
+        if (!video || !wanted) return;
+        const alone = document.fullscreenElement === video || video.webkitDisplayingFullscreen;
+        plain(video, ready && !alone ? 'hidden' : 'showing');
+    };
+    for (const event of ['fullscreenchange', 'webkitbeginfullscreen', 'webkitendfullscreen']) {
+        document.addEventListener(event, () => setTimeout(update), true);
     }
     window.fenrirStyled = {
         stop,
@@ -35,8 +37,7 @@
             if (!video) return;
             if (!window.WebAssembly || !document.fullscreenEnabled) return plain(video, 'showing');
             wanted = url;
-            // Plain text shows until the styled drawing is ready.
-            plain(video, 'showing');
+            update();
             try {
                 await library();
                 // It sizes itself from the picture, which has to be known first.
@@ -51,7 +52,7 @@
                     timeOffset: offset,
                     workerUrl: '/octopus/subtitles-octopus-worker.js',
                     fallbackFont: '/octopus/default.woff2',
-                    onReady: () => { if (wanted === url && document.fullscreenElement !== video) plain(video, 'hidden'); },
+                    onReady: () => { if (wanted === url) { ready = true; update(); } },
                     onError: () => { stop(); plain(video, 'showing'); },
                 });
             } catch {

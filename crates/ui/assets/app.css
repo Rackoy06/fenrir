@@ -40,7 +40,7 @@ input[type="checkbox"]::after { content: ""; position: absolute; top: .16rem; le
 input[type="checkbox"]:checked { background: var(--accent); }
 input[type="checkbox"]:checked::after { background: var(--on-accent); translate: .9rem 0; }
 .switch { display: inline-flex; align-items: center; gap: .55rem; cursor: pointer; }
-:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+:focus-visible { outline: 2px solid var(--focus, var(--accent)); outline-offset: 2px; }
 
 /* Sign in */
 .signin { max-width: 22rem; margin: 12vh auto; padding: 0 1.2rem; }
@@ -94,7 +94,7 @@ nav button[aria-current="page"] { background: var(--raised); color: var(--fg); f
 button.tile, button.card { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: .5rem; width: 100%; min-height: 0; padding: 0; background: none; text-align: left; }
 button.tile:hover, button.card:hover { filter: none; }
 button.tile:focus-visible, button.card:focus-visible { outline: 0; }
-button.tile:focus-visible .poster, button.card:focus-visible .poster { outline: 3px solid var(--accent); outline-offset: 2px; }
+button.tile:focus-visible .poster, button.card:focus-visible .poster { outline: 3px solid var(--focus, var(--accent)); outline-offset: 2px; }
 .poster { position: relative; display: flex; align-items: center; justify-content: center; aspect-ratio: 2 / 3; overflow: hidden; border-radius: .35rem; background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
 .wide .poster { aspect-ratio: 16 / 9; }
 .poster img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }

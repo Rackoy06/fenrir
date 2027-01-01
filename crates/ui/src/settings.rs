@@ -570,6 +570,7 @@ fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
                         Ok(()) => notice.set("Saved".into()),
                         Err(e) => notice.set(e),
                     }
+                    current.restart();
                 },
                 for (minutes, label) in SCHEDULES {
                     option { value: "{minutes}", selected: scan_minutes == minutes, "{label}" }

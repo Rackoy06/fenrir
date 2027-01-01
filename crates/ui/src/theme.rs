@@ -4,6 +4,7 @@
 
 use crate::api::Api;
 use crate::session;
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use fenrir_domain::api::Appearance;
 
@@ -16,16 +17,81 @@ const PRESETS: [(&str, &str, &str, &str); 5] = [
     ("Black", "#000000", "#e4e4e7", "#ffffff"),
 ];
 
-pub fn load() -> Appearance {
-    session::load_choice("appearance")
+/// The colours in use, and a change still on its way to the account.
+#[derive(Clone, Copy)]
+pub struct Theme {
+    pub current: Signal<Appearance>,
+    waiting: Signal<Option<(Api, Appearance)>>,
+    sending: Signal<bool>,
+    problem: Signal<Option<String>>,
+}
+
+pub fn use_theme() -> Theme {
+    use_context_provider(|| Theme {
+        current: Signal::new(read("appearance")),
+        waiting: Signal::new(None),
+        sending: Signal::new(false),
+        problem: Signal::new(None),
+    })
+}
+
+fn read(name: &str) -> Appearance {
+    session::load_choice(name)
         .and_then(|json| serde_json::from_str::<Appearance>(&json).ok())
         .filter(Appearance::is_valid)
         .unwrap_or_default()
 }
 
-fn keep(appearance: &Appearance) {
+/// Each person on each server has their own, so a shared browser does not hand
+/// one person's colours to the next.
+fn account(api: &Api) -> String {
+    let who = session::load().map(|s| s.username).unwrap_or_default();
+    format!("appearance.{}|{who}", api.server)
+}
+
+fn keep(api: &Api, appearance: &Appearance) {
     if let Ok(json) = serde_json::to_string(appearance) {
+        session::save_choice(&account(api), &json);
+        // And for the sign-in page, before anyone is known.
         session::save_choice("appearance", &json);
+    }
+}
+
+/// Applies a change at once and sends it on. Only one is ever on its way, and
+/// the newest wins, so an older one cannot arrive last.
+fn set(api: Api, mut theme: Theme, next: Appearance) {
+    keep(&api, &next);
+    theme.current.set(next.clone());
+    theme.waiting.set(Some((api, next)));
+    if (theme.sending)() {
+        return;
+    }
+    theme.sending.set(true);
+    spawn_forever(async move {
+        loop {
+            let next = theme.waiting.write().take();
+            let Some((api, appearance)) = next else { break };
+            let failed = api.save_appearance(&appearance).await.err();
+            theme.problem.set(failed);
+        }
+        theme.sending.set(false);
+    });
+}
+
+/// This account's colours: those remembered here, then the server's if it keeps
+/// them.
+pub async fn fetch(api: Api, mut theme: Theme) {
+    let name = account(&api);
+    theme.current.set(read(&name));
+    if let Ok(found) = api.appearance().await
+        && found.sync
+        && let Some(appearance) = found.appearance.filter(Appearance::is_valid)
+        // Not if someone else has signed in, or it was changed, meanwhile.
+        && account(&api) == name
+        && !(theme.sending)()
+    {
+        keep(&api, &appearance);
+        theme.current.set(appearance);
     }
 }
 
@@ -69,8 +135,15 @@ pub fn css(appearance: &Appearance) -> String {
     // The logo is never hidden: a colour too close to the background, or text
     // on a light background, falls back to one that shows.
     let behind = appearance.background.as_deref().unwrap_or("#17171a");
-    if lightness(behind) > 140 {
-        css += ":root { --fg: #17171a; --dim: #55555e; color-scheme: light; }";
+    let level = lightness(behind);
+    if level > 115 {
+        css += ":root { --fg: #0b0b0d; --dim: #2c2c33; color-scheme: light; }";
+    } else if level > 60 {
+        css += ":root { --fg: #ffffff; --dim: #e4e4e7; }";
+    }
+    let accent = appearance.accent.as_deref().unwrap_or("#d4d4d8");
+    if lightness(accent).abs_diff(level) < 60 {
+        css += ":root { --focus: var(--fg); }";
     }
     if let Some(logo) = appearance
         .logo
@@ -82,30 +155,11 @@ pub fn css(appearance: &Appearance) -> String {
     css
 }
 
-/// Keeps a change here and, if allowed, on the account.
-fn set(api: Api, mut current: Signal<Appearance>, next: Appearance) {
-    keep(&next);
-    current.set(next.clone());
-    spawn(async move {
-        let _ = api.save_appearance(&next).await;
-    });
-}
-
-/// Takes the account's colours, when the server keeps them.
-pub async fn fetch(api: Api, mut current: Signal<Appearance>) {
-    if let Ok(found) = api.appearance().await
-        && found.sync
-        && let Some(appearance) = found.appearance.filter(Appearance::is_valid)
-    {
-        keep(&appearance);
-        current.set(appearance);
-    }
-}
-
 #[component]
 pub fn Picker(api: Api) -> Element {
     let api = use_signal(|| api);
-    let current = use_context::<Signal<Appearance>>();
+    let theme = use_context::<Theme>();
+    let current = theme.current;
     let mut pasted = use_signal(String::new);
     let mut notice = use_signal(String::new);
     let some = |hex: &str| (!hex.is_empty()).then(|| hex.to_owned());
@@ -114,13 +168,16 @@ pub fn Picker(api: Api) -> Element {
 
     rsx! {
         h3 { "Colours" }
+        if let Some(problem) = (theme.problem)() {
+            p { class: "error", role: "alert", "Not saved to your account: {problem}" }
+        }
         div { class: "panel",
             div { class: "row",
                 for (name, background, accent, logo) in PRESETS {
                     button {
                         key: "{name}",
                         "aria-pressed": "{chosen.background == some(background) && chosen.accent == some(accent)}",
-                        onclick: move |_| set(api(), current, Appearance {
+                        onclick: move |_| set(api(), theme, Appearance {
                             version: 1,
                             background: some(background),
                             accent: some(accent),
@@ -136,7 +193,7 @@ pub fn Picker(api: Api) -> Element {
                     input {
                         r#type: "color",
                         value: chosen.background.clone().unwrap_or("#17171a".into()),
-                        onchange: move |e| set(api(), current, Appearance { background: Some(e.value()), ..current() }),
+                        onchange: move |e| set(api(), theme, Appearance { background: Some(e.value()), ..current() }),
                     }
                     "Background"
                 }
@@ -144,7 +201,7 @@ pub fn Picker(api: Api) -> Element {
                     input {
                         r#type: "color",
                         value: chosen.accent.clone().unwrap_or("#d4d4d8".into()),
-                        onchange: move |e| set(api(), current, Appearance { accent: Some(e.value()), ..current() }),
+                        onchange: move |e| set(api(), theme, Appearance { accent: Some(e.value()), ..current() }),
                     }
                     "Buttons"
                 }
@@ -152,7 +209,7 @@ pub fn Picker(api: Api) -> Element {
                     input {
                         r#type: "color",
                         value: chosen.logo.clone().unwrap_or("#ededf0".into()),
-                        onchange: move |e| set(api(), current, Appearance { logo: Some(e.value()), ..current() }),
+                        onchange: move |e| set(api(), theme, Appearance { logo: Some(e.value()), ..current() }),
                     }
                     "Logo"
                 }
@@ -166,7 +223,7 @@ pub fn Picker(api: Api) -> Element {
                         e.prevent_default();
                         match serde_json::from_str::<Appearance>(pasted().trim()) {
                             Ok(next) if next.is_valid() => {
-                                set(api(), current, next);
+                                set(api(), theme, next);
                                 pasted.set(String::new());
                                 notice.set("Colours applied.".into());
                             }

@@ -108,7 +108,7 @@ fn app() -> Element {
         pending: use_signal(|| None),
     };
 
-    let colours = use_context_provider(|| Signal::new(theme::load()));
+    let colours = theme::use_theme();
     // Signing in brings the account's colours.
     use_effect(move || {
         if let Some((api, _)) = session() {
@@ -118,7 +118,7 @@ fn app() -> Element {
 
     rsx! {
         style { {include_str!("../assets/app.css")} }
-        style { {theme::css(&colours())} }
+        style { {theme::css(&(colours.current)())} }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
             (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
