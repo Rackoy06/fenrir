@@ -1274,3 +1274,9 @@ managed in Settings, and navigation is a sidebar. Each library has a type
 (movies, TV, anime or other) that decides which settings it offers; anime
 libraries can link to Shoko for metadata and ordering. A library appears in
 the sidebar only once it has a folder.
+
+## Addendum, 2027-01-01 (owner): colours
+
+The default is dark. There is no separate light theme or light/dark switch
+(this replaces "light and dark themes" in section 8); people who want other
+colours set them through customisation.
