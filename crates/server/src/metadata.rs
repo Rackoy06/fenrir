@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use fenrir_domain::api::*;
+use futures_util::stream::{self, StreamExt};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -25,6 +26,9 @@ pub fn routes() -> Router<Shared> {
         .route("/api/artwork/{name}", get(artwork))
         .route("/api/metadata/key", get(key_status).put(save_key))
 }
+
+/// Lookups in flight together, well within what TMDB allows.
+const AT_ONCE: usize = 6;
 
 fn report(app: &Shared, problem: Option<String>) {
     *app.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem;
@@ -122,7 +126,14 @@ async fn refresh_library(
 /// Fills whatever is missing in one library. A library linked to Shoko is
 /// brought up to date from it first; TMDB covers what Shoko does not know.
 pub async fn fetch_library(app: &Shared, library: i64, again: bool) {
-    let _one_at_a_time = app.fetching.lock().await;
+    let lock = app
+        .fetching
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .entry(library)
+        .or_default()
+        .clone();
+    let _one_at_a_time = lock.lock().await;
     let media = library_media(&app.db(), library).unwrap_or_default();
     if again {
         forget_unmatched(app, library, media.as_deref() == Some("movies"));
@@ -281,8 +292,14 @@ async fn fetch_films(
         }
     }
     let items = unknown_films(&app.db(), library).unwrap_or_default();
-    for (id, file, folder) in items {
-        let result = find_film(client, &file, folder.as_deref()).await;
+    // Several at once, each saved as it arrives so posters appear steadily.
+    let mut results =
+        stream::iter(items)
+            .map(|(id, file, folder)| async move {
+                (id, find_film(client, &file, folder.as_deref()).await)
+            })
+            .buffer_unordered(AT_ONCE);
+    while let Some((id, result)) = results.next().await {
         let Some(found) = failures.check(result)? else {
             continue;
         };
@@ -325,9 +342,15 @@ async fn fetch_shows(
         )
         .and_then(|mut s| s.query_map([library], |r| r.get(0))?.collect())
         .unwrap_or_default();
-    for series in new {
-        let (title, year) = tmdb::title_and_year(&series);
-        let Some(found) = failures.check(client.best(Kind::Tv, &title, year).await)? else {
+    let mut results = stream::iter(new)
+        .map(|series| async move {
+            let (title, year) = tmdb::title_and_year(&series);
+            let result = client.best(Kind::Tv, &title, year).await;
+            (series, result)
+        })
+        .buffer_unordered(AT_ONCE);
+    while let Some((series, result)) = results.next().await {
+        let Some(found) = failures.check(result)? else {
             continue;
         };
         let _ = store_show(&app.db(), library, &series, found.as_ref(), false);

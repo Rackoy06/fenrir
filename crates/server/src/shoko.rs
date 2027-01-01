@@ -12,6 +12,7 @@ use axum::routing::{get, put};
 use axum::{Json, Router};
 use fenrir_anime::{Episode, EpisodeKind, Group, Placement, Series};
 use fenrir_domain::api::*;
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -490,10 +491,16 @@ async fn layout(
             held.entry(*episode).or_default().push(*item as u32);
         }
     }
-    let mut series = HashMap::new();
-    for id in wanted {
-        series.insert(id, series_info(client, library, id).await?);
-    }
+    // A few series at a time: one by one is slow for a large collection.
+    let series: HashMap<i64, SeriesInfo> = stream::iter(wanted)
+        .map(|id| async move {
+            series_info(client, library, id)
+                .await
+                .map(|info| (id, info))
+        })
+        .buffer_unordered(6)
+        .try_collect()
+        .await?;
 
     let mut shows = Vec::new();
     let mut items: HashMap<u32, Placed> = HashMap::new();

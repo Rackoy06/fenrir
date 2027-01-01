@@ -1755,6 +1755,7 @@ dependencies = [
  "axum",
  "fenrir-anime",
  "fenrir-domain",
+ "futures-util",
  "getrandom 0.4.4",
  "hex",
  "http-body-util",

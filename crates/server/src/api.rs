@@ -40,8 +40,8 @@ pub struct App {
     transcode_dir: PathBuf,
     /// Why the last metadata fetch stopped short, for Settings.
     pub(crate) problem: Mutex<Option<String>>,
-    /// One library's metadata is fetched at a time.
-    pub(crate) fetching: tokio::sync::Mutex<()>,
+    /// One fetch at a time per library; libraries do not wait for each other.
+    pub(crate) fetching: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
     pub(crate) tmdb: tmdb::Config,
     /// Posters, once fetched.
     pub(crate) artwork_dir: PathBuf,
