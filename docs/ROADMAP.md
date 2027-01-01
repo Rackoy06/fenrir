@@ -4,9 +4,8 @@ Phases follow specification section 31. A box is ticked only when the item is
 implemented **and** tested.
 
 ## Next, in order (owner priority, 2027-01-01)
-1. Build and run the server image in a non-production Docker environment and
-   repeat the end-to-end test against the container.
-2. Move the end-to-end test into the repository.
+1. ~~Server image built, run and tested in CI.~~ Done 2027-01-01.
+2. Owner trial on a real server and on iPhone/iPad.
 3. libmpv/mpv playback on Windows (HEVC Main 10, dual audio, ASS).
 4. ffprobe, stored track preferences, then remux and transcoding.
 

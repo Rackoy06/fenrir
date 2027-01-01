@@ -1,6 +1,7 @@
 # Known issues and limits
 
-- Docker image never built or run (no Docker on the development machine).
+- Docker image tested only in CI, not on TrueNAS or Unraid. No image is
+  published; Compose builds it from source.
 - No TLS. Use on a trusted LAN only.
 - No transcoding, remux, probing, subtitles or audio track selection. Playback
   is whatever the WebView's `<video>` can decode; many MKV/HEVC/ASS files fail.

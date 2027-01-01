@@ -7,7 +7,7 @@ Two separate products:
 | **Fenrir Media Server** | Docker image for the NAS | database, accounts, scanning, streaming, browser player and admin |
 | **Fenrir** | client download for PCs and devices | browsing and playback only: no server, database, scanner or server mode |
 
-## Server with Docker Compose (not yet tested: see KNOWN_ISSUES)
+## Server with Docker Compose (tested in CI, not yet on a NAS)
 1. Create the config directory and give it to the container user:
    `mkdir -p deploy/configs/fenrir && chown ${PUID:-568}:${PGID:-568} deploy/configs/fenrir`
 2. `MEDIA_PATH=/mnt/tank/media FENRIR_BIND_IP=192.168.x.y docker compose -f deploy/compose.yaml up -d --build`

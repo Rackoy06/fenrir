@@ -1,6 +1,6 @@
 # Server image: Fenrir Media Server plus the browser player. Build from the repo root:
 #   docker build -f deploy/Dockerfile -t fenrir-server .
-# NOT YET BUILT OR TESTED: no Docker on the development machine.
+# Built and tested by .github/workflows/ci.yml.
 FROM rust:1.101-trixie AS build
 RUN rustup target add wasm32-unknown-unknown && cargo install wasm-bindgen-cli --version 0.2.132 --locked
 WORKDIR /src

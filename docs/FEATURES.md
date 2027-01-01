@@ -14,5 +14,6 @@ in its target setting. Anything not listed is not started.
 | Windows client against the same server | Verified on this PC, debug build, no installer |
 | Shoko grouping rules | Verified as pure functions only; no Shoko connection |
 | Track preference matching, playback method decision | Verified as pure functions only; not wired to server or player |
-| Dockerfile and Compose | Implemented, **never built** |
-| Linux server | Not verified |
+| Docker image and Compose | Verified in CI (Linux x86-64): build, browse, play, restart, read-only media; not yet run on a NAS |
+| Installable web app, remembered sign-in, phone layout | Verified in Chromium; no Apple device yet |
+| Linux server | Verified in the container |
