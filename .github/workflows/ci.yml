@@ -1,0 +1,64 @@
+name: CI
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install 1.101 --profile minimal -c clippy,rustfmt && rustup default 1.101
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  container:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      MEDIA_PATH: ${{ github.workspace }}/test-media
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Synthetic media and test browser
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npx playwright-core install --with-deps chromium
+          node media.js "$MEDIA_PATH"
+      - name: Build and start the container
+        run: |
+          mkdir -p deploy/configs/fenrir
+          sudo chown 568:568 deploy/configs/fenrir
+          docker compose -f deploy/compose.yaml up -d --build --wait
+      - name: Media mount is read-only and the process is unprivileged
+        run: |
+          test "$(docker exec fenrir id -u)" = 568
+          if docker exec fenrir touch /media/should-fail; then exit 1; fi
+      - name: Browse and play against the container
+        working-directory: tests/e2e
+        run: |
+          SETUP_CODE="$(docker logs fenrir 2>&1 | sed -n 's/.*setup code: //p')" MEDIA=/media node run.js
+      - name: State survives a restart
+        run: |
+          docker compose -f deploy/compose.yaml restart
+          docker compose -f deploy/compose.yaml up -d --wait
+          cd tests/e2e && PHASE=restarted node run.js
+      - name: Server log
+        if: failure()
+        run: docker logs fenrir
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: screenshots
+          path: tests/e2e/screenshots/*.png
+          retention-days: 14

@@ -1,0 +1,22 @@
+# Known issues and limits
+
+- Docker image never built or run (no Docker on the development machine).
+- No TLS. Use on a trusted LAN only.
+- No transcoding, remux, probing, subtitles or audio track selection. Playback
+  is whatever the WebView's `<video>` can decode; many MKV/HEVC/ASS files fail.
+- Native playback engines (libmpv, Media3, AVPlayer) not started.
+- No metadata, artwork, scheduled or filesystem-triggered scans.
+- UI shows only the first 500 items; no virtualised grid.
+- Browsers keep the session token in local storage (30 days), so script injected
+  into the page could read it. The desktop client does not remember sign-in.
+- Home-screen web app has no offline support. Not tested on a real iPhone/iPad.
+- Safari cannot play MKV; until remuxing exists, many files will not play there.
+- Stream tickets appear in the URL (a reverse proxy may log them) and are lost
+  on server restart.
+- Stream path check and file open are separate steps; someone able to write to
+  the media folder could race them.
+- File identity is sampled, not a full hash. Ambiguous renames become new items.
+- Database calls run on async threads; not load tested.
+- No Content-Security-Policy yet (the UI uses `document::eval`).
+- No device list, session revocation by admin, or backup tooling.
+- Preferences are not stored yet (ADR 0004 describes the model).

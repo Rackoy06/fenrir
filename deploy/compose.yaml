@@ -1,0 +1,28 @@
+# Runs beside an existing Plex container: separate config, same media, read-only.
+services:
+  fenrir:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: fenrir
+    user: "${PUID:-568}:${PGID:-568}"
+    environment:
+      TZ: ${TZ:-Europe/London}
+    volumes:
+      # Must already exist and belong to PUID:PGID; Docker must not create it.
+      - type: bind
+        source: ./configs/fenrir
+        target: /config
+        bind:
+          create_host_path: false
+      - ${MEDIA_PATH:?set MEDIA_PATH}:/media:ro
+    ports:
+      # Loopback by default. Set FENRIR_BIND_IP to the NAS LAN address to use it
+      # from other devices. Do not expose this to the internet: no TLS yet.
+      - "${FENRIR_BIND_IP:-127.0.0.1}:8940:8940"
+    read_only: true
+    # SQLite needs somewhere for temporary files.
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped

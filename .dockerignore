@@ -1,0 +1,7 @@
+target/
+.git/
+.cargo/
+data/
+tests/
+deploy/configs/
+**/node_modules/

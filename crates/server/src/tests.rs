@@ -1,0 +1,388 @@
+use crate::{api, db};
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use std::fs;
+use std::path::Path;
+use tower::ServiceExt;
+
+struct Server {
+    router: Router,
+    _data: tempfile::TempDir,
+    media: tempfile::TempDir,
+}
+
+fn server() -> Server {
+    let data = tempfile::tempdir().unwrap();
+    let app = api::App::new(db::open(&data.path().join("t.db")).unwrap(), "code".into());
+    Server {
+        router: api::router(app, None),
+        _data: data,
+        media: tempfile::tempdir().unwrap(),
+    }
+}
+
+impl Server {
+    async fn call(&self, method: &str, uri: &str, token: &str, body: Value) -> (StatusCode, Value) {
+        let mut request = Request::builder().method(method).uri(uri);
+        if !token.is_empty() {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        let body = if body.is_null() {
+            Body::empty()
+        } else {
+            request = request.header(header::CONTENT_TYPE, "application/json");
+            Body::from(body.to_string())
+        };
+        let response = self
+            .router
+            .clone()
+            .oneshot(request.body(body).unwrap())
+            .await
+            .unwrap();
+        let status = response.status();
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
+    }
+
+    async fn range(&self, uri: &str, range: &str) -> (StatusCode, Vec<u8>) {
+        let request = Request::get(uri)
+            .header(header::RANGE, range)
+            .body(Body::empty())
+            .unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        (
+            status,
+            response
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+    }
+
+    async fn admin(&self) -> String {
+        let (status, session) = self
+            .call(
+                "POST",
+                "/api/setup",
+                "",
+                json!({"setup_code": "code", "username": "admin", "password": "correct horse"}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        session["token"].as_str().unwrap().into()
+    }
+
+    fn write(&self, name: &str, content: &[u8]) {
+        let path = self.media.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, content).unwrap();
+    }
+
+    async fn library(&self, token: &str, path: &Path) -> i64 {
+        let (status, library) = self
+            .call(
+                "POST",
+                "/api/libraries",
+                token,
+                json!({"name": "TV", "path": path}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        library["id"].as_i64().unwrap()
+    }
+
+    async fn scan(&self, token: &str, id: i64) -> Value {
+        let (status, report) = self
+            .call(
+                "POST",
+                &format!("/api/libraries/{id}/scan"),
+                token,
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        report
+    }
+
+    async fn items(&self, token: &str) -> Vec<Value> {
+        let (_, page) = self.call("GET", "/api/items", token, Value::Null).await;
+        page["items"].as_array().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn setup_needs_the_code_and_happens_once() {
+    let s = server();
+    let body =
+        |code: &str| json!({"setup_code": code, "username": "a", "password": "long enough pw"});
+    assert_eq!(
+        s.call("POST", "/api/setup", "", body("nope")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        s.call("POST", "/api/setup", "", body("code")).await.0,
+        StatusCode::OK
+    );
+    assert_eq!(
+        s.call("POST", "/api/setup", "", body("code")).await.0,
+        StatusCode::CONFLICT
+    );
+}
+
+#[tokio::test]
+async fn repeated_bad_logins_are_limited() {
+    let s = server();
+    s.admin().await;
+    let bad = json!({"username": "admin", "password": "wrong password"});
+    for _ in 0..5 {
+        assert_eq!(
+            s.call("POST", "/api/login", "", bad.clone()).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+    }
+    assert_eq!(
+        s.call("POST", "/api/login", "", bad).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[tokio::test]
+async fn watch_state_survives_rename_and_outage() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("Show/e1.mkv", b"episode one");
+    s.write("Show/e2.mkv", b"episode two!");
+    s.write("Show/notes.txt", b"ignored");
+    let library = s.library(&token, s.media.path()).await;
+    assert_eq!(s.scan(&token, library).await["added"], 2);
+
+    let first = s.items(&token).await[0]["id"].as_i64().unwrap();
+    let progress = json!({"position_ms": 1234, "watched": true});
+    assert_eq!(
+        s.call(
+            "PUT",
+            &format!("/api/items/{first}/progress"),
+            &token,
+            progress
+        )
+        .await
+        .0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, counts) = s.call("GET", "/api/series", &token, Value::Null).await;
+    assert_eq!(
+        (counts[0]["total"].as_i64(), counts[0]["unwatched"].as_i64()),
+        (Some(2), Some(1))
+    );
+
+    fs::rename(
+        s.media.path().join("Show/e1.mkv"),
+        s.media.path().join("Show/renamed.mkv"),
+    )
+    .unwrap();
+    let report = s.scan(&token, library).await;
+    assert_eq!(
+        (report["moved"].as_i64(), report["added"].as_i64()),
+        (Some(1), Some(0))
+    );
+    let item = s
+        .items(&token)
+        .await
+        .into_iter()
+        .find(|i| i["id"] == first)
+        .unwrap();
+    assert_eq!(
+        (item["watched"].as_bool(), item["position_ms"].as_i64()),
+        (Some(true), Some(1234))
+    );
+
+    // The file vanishes, then returns: same item, same state.
+    let path = s.media.path().join("Show/renamed.mkv");
+    fs::remove_file(&path).unwrap();
+    assert_eq!(s.scan(&token, library).await["missing"], 1);
+    assert_eq!(s.items(&token).await.len(), 1);
+    s.write("Show/renamed.mkv", b"episode one");
+    s.scan(&token, library).await;
+    let item = s
+        .items(&token)
+        .await
+        .into_iter()
+        .find(|i| i["id"] == first)
+        .unwrap();
+    assert_eq!(item["watched"].as_bool(), Some(true));
+}
+
+#[tokio::test]
+async fn unreadable_root_changes_nothing() {
+    let s = server();
+    let token = s.admin().await;
+    let root = s.media.path().join("mount");
+    s.write("mount/a.mkv", b"a");
+    let library = s.library(&token, &root).await;
+    s.scan(&token, library).await;
+    fs::rename(&root, s.media.path().join("unmounted")).unwrap();
+    let (status, _) = s
+        .call(
+            "POST",
+            &format!("/api/libraries/{library}/scan"),
+            &token,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(s.items(&token).await.len(), 1);
+}
+
+#[tokio::test]
+async fn swapped_paths_follow_content() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("a.mkv", b"first");
+    s.write("b.mkv", b"second file");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let dir = s.media.path();
+    fs::rename(dir.join("a.mkv"), dir.join("tmp")).unwrap();
+    fs::rename(dir.join("b.mkv"), dir.join("a.mkv")).unwrap();
+    fs::rename(dir.join("tmp"), dir.join("b.mkv")).unwrap();
+    let report = s.scan(&token, library).await;
+    assert_eq!(
+        (report["moved"].as_i64(), report["added"].as_i64()),
+        (Some(2), Some(0))
+    );
+}
+
+#[tokio::test]
+async fn streaming_supports_ranges_and_respects_library_access() {
+    let s = server();
+    let admin = s.admin().await;
+    s.write("film.mp4", b"0123456789");
+    let library = s.library(&admin, s.media.path()).await;
+    s.scan(&admin, library).await;
+    let id = s.items(&admin).await[0]["id"].as_i64().unwrap();
+    let ticket_uri = format!("/api/items/{id}/ticket");
+
+    assert_eq!(
+        s.call("GET", "/api/items", "", Value::Null).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    let (_, ticket) = s.call("POST", &ticket_uri, &admin, Value::Null).await;
+    let url = ticket["url"].as_str().unwrap();
+    assert_eq!(
+        s.range(url, "bytes=2-5").await,
+        (StatusCode::PARTIAL_CONTENT, b"2345".to_vec())
+    );
+
+    let user = json!({"username": "guest", "password": "guest password", "library_ids": []});
+    assert_eq!(
+        s.call("POST", "/api/users", &admin, user).await.0,
+        StatusCode::CREATED
+    );
+    let (_, session) = s
+        .call(
+            "POST",
+            "/api/login",
+            "",
+            json!({"username": "guest", "password": "guest password"}),
+        )
+        .await;
+    let guest = session["token"].as_str().unwrap();
+    assert!(s.items(guest).await.is_empty());
+    assert_eq!(
+        s.call("POST", &ticket_uri, guest, Value::Null).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        s.call(
+            "POST",
+            "/api/libraries",
+            guest,
+            json!({"name": "x", "path": "."})
+        )
+        .await
+        .0,
+        StatusCode::FORBIDDEN
+    );
+
+    assert_eq!(
+        s.call("POST", "/api/logout", &admin, Value::Null).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(s.range(url, "bytes=0-1").await.0, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn duplicates_are_never_guessed_at() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("a.mkv", b"same bytes");
+    s.write("b.mkv", b"same bytes");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    assert_eq!(s.items(&token).await.len(), 2);
+
+    let dir = s.media.path();
+    fs::rename(dir.join("a.mkv"), dir.join("c.mkv")).unwrap();
+    fs::rename(dir.join("b.mkv"), dir.join("d.mkv")).unwrap();
+    let report = s.scan(&token, library).await;
+    assert_eq!(
+        (report["moved"].as_i64(), report["added"].as_i64()),
+        (Some(0), Some(2))
+    );
+}
+
+#[tokio::test]
+async fn differing_middles_are_different_files() {
+    let s = server();
+    let token = s.admin().await;
+    let mut data = vec![0u8; 512 * 1024];
+    s.write("a.mkv", &data);
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    fs::remove_file(s.media.path().join("a.mkv")).unwrap();
+    data[256 * 1024] = 1;
+    s.write("b.mkv", &data);
+    let report = s.scan(&token, library).await;
+    assert_eq!(
+        (report["moved"].as_i64(), report["added"].as_i64()),
+        (Some(0), Some(1))
+    );
+}
+
+#[tokio::test]
+async fn replaced_file_keeps_watched_but_not_resume_position() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("a.mkv", b"old encode");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let id = s.items(&token).await[0]["id"].as_i64().unwrap();
+    s.call(
+        "PUT",
+        &format!("/api/items/{id}/progress"),
+        &token,
+        json!({"position_ms": 500, "watched": true}),
+    )
+    .await;
+    s.write("a.mkv", b"a new and longer encode");
+    assert_eq!(s.scan(&token, library).await["replaced"], 1);
+    let item = &s.items(&token).await[0];
+    assert_eq!(
+        (
+            item["id"].as_i64(),
+            item["watched"].as_bool(),
+            item["position_ms"].as_i64()
+        ),
+        (Some(id), Some(true), Some(0))
+    );
+}

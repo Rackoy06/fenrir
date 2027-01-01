@@ -1,0 +1,9 @@
+target/
+.cargo/
+*.db
+*.db-*
+/data/
+.env
+node_modules/
+tests/e2e/screenshots/
+deploy/configs/

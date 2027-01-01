@@ -1,0 +1,9 @@
+[package]
+name = "fenrir-domain"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MPL-2.0"
+
+[dependencies]
+serde.workspace = true

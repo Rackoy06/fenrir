@@ -1,0 +1,24 @@
+[package]
+name = "fenrir-ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MPL-2.0"
+
+[features]
+default = []
+web = ["dioxus/web", "dep:web-sys"]
+desktop = ["dioxus/desktop"]
+
+[dependencies]
+fenrir-domain.workspace = true
+fenrir-client.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+web-sys = { version = "0.3", features = ["Window", "Location", "Storage"], optional = true }
+dioxus = "0.7"
+reqwest = { version = "0.13", default-features = false, features = ["json"] }
+
+[[bin]]
+name = "fenrir"
+path = "src/main.rs"

@@ -1,0 +1,18 @@
+# Feature tracker (2027-01-01)
+
+**Verified**: automated test passed. **Implemented**: code exists, not verified
+in its target setting. Anything not listed is not started.
+
+| Feature | State |
+|---|---|
+| First-run setup code, Argon2id login, login limiting, logout | Verified (unit/API tests) |
+| Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
+| Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |
+| Direct file streaming with ranges and revocable tickets | Verified |
+| Per-user watched state, resume position, unwatched counts | Verified (API); UI verified for progress badge |
+| Browser player: sign in, add library, browse, play, keyboard navigation | Verified in headless Edge |
+| Windows client against the same server | Verified on this PC, debug build, no installer |
+| Shoko grouping rules | Verified as pure functions only; no Shoko connection |
+| Track preference matching, playback method decision | Verified as pure functions only; not wired to server or player |
+| Dockerfile and Compose | Implemented, **never built** |
+| Linux server | Not verified |

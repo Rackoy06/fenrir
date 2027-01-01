@@ -1,0 +1,146 @@
+// Drives clients against an already running server.
+//   BASE        server address
+//   PHASE       "first" (fresh server) or "restarted" (same config, after a restart)
+//   SETUP_CODE  code from the server log (first phase)
+//   MEDIA       media folder as the server sees it (first phase)
+//   DESKTOP_EXE optional desktop client to test (Windows)
+const { chromium, devices } = require("playwright-core");
+const { spawn } = require("child_process");
+const fs = require("fs"), path = require("path");
+
+const { BASE = "http://127.0.0.1:8940", PHASE = "first", SETUP_CODE, MEDIA, DESKTOP_EXE } = process.env;
+const shots = path.join(__dirname, "screenshots");
+const credentials = { username: "admin", password: "synthetic-test-pw" };
+const ok = (name, condition) => {
+  console.log((condition ? "PASS " : "FAIL ") + name);
+  if (!condition) process.exitCode = 1;
+};
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const watchErrors = (page) => {
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  // The desktop WebView asks its own internal origin for a favicon; ignore only that.
+  page.on("console", (m) => m.type() === "error" && !m.location().url.startsWith("http://dioxus.index.html/favicon") && errors.push(`${m.text()} ${m.location().url}`));
+  return errors;
+};
+
+async function signIn(page) {
+  await page.getByLabel("Username").fill(credentials.username);
+  await page.getByLabel("Password").fill(credentials.password);
+  await page.getByRole("button", { name: /Create account|Sign in/ }).click();
+}
+
+const tilesReady = (page) => page.locator(".tile").nth(4).waitFor();
+
+async function browseAndPlay(page, label) {
+  await tilesReady(page);
+  ok(`${label}: library lists 5 items`, (await page.locator(".tile").count()) === 5);
+  await page.screenshot({ path: `${shots}/${label}-library.png` });
+
+  const focused = () => page.evaluate(() => [...document.querySelectorAll(".tile")].indexOf(document.activeElement));
+  await page.locator(".tile").first().focus();
+  await page.keyboard.press("ArrowRight");
+  await sleep(300);
+  ok(`${label}: right arrow moves focus`, (await focused()) === 1);
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime > 1, null, { timeout: 20000 });
+  ok(`${label}: video plays from the server`, true);
+  await page.screenshot({ path: `${shots}/${label}-player.png` });
+  await page.evaluate(() => document.getElementById("player").pause());
+  await sleep(500);
+  await page.keyboard.press("Escape");
+  await tilesReady(page);
+  await sleep(500);
+  ok(`${label}: focus returns to the same tile`, (await focused()) === 1);
+  ok(`${label}: progress shown`, (await page.locator(".tile").nth(1).locator("em").count()) === 1);
+}
+
+async function browser_(browser) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errors = watchErrors(page);
+  await page.goto(BASE);
+  if (PHASE === "restarted") {
+    await signIn(page);
+    await tilesReady(page);
+    ok("restart: account and library persisted", (await page.locator(".tile").count()) === 5);
+    ok("restart: watch progress persisted", (await page.locator(".tile em").count()) === 1);
+    return;
+  }
+  await page.getByLabel(/Setup code/).fill(SETUP_CODE);
+  await signIn(page);
+  await page.getByPlaceholder("Media folder on the server").fill(MEDIA);
+  await page.getByRole("button", { name: "Add library" }).click();
+  await page.getByText("Added 5 files").waitFor();
+  await browseAndPlay(page, "web");
+
+  await page.reload();
+  await tilesReady(page);
+  ok("web: stays signed in after reload", true);
+  const manifest = await (await page.request.get(`${BASE}/manifest.webmanifest`)).json();
+  ok("web: installable manifest", manifest.display === "standalone");
+  for (const icon of [...manifest.icons.map((i) => i.src), "apple-touch-icon.png"]) {
+    ok(`web: ${icon} served`, (await page.request.get(`${BASE}/${icon}`)).ok());
+  }
+
+  // Layout and sign-in at phone size. This is emulation, not an iPhone.
+  const phone = await (await browser.newContext({ ...devices["iPhone 13"], defaultBrowserType: undefined })).newPage();
+  await phone.goto(BASE);
+  await signIn(phone);
+  await tilesReady(phone);
+  const width = await phone.evaluate(() => [document.documentElement.scrollWidth, innerWidth]);
+  ok("phone size: no sideways scrolling", width[0] <= width[1]);
+  await phone.screenshot({ path: `${shots}/phone-library.png` });
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await page.getByLabel("Username").waitFor();
+  await page.reload();
+  await page.getByLabel("Username").waitFor();
+  ok("web: sign out is remembered", (await page.locator(".tile").count()) === 0);
+  ok(`web: no page errors ${errors.join(" | ")}`, errors.length === 0);
+}
+
+async function desktop() {
+  const client = spawn(DESKTOP_EXE, [], {
+    env: {
+      ...process.env,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=9339 --autoplay-policy=no-user-gesture-required",
+      WEBVIEW2_USER_DATA_FOLDER: path.join(shots, "webview"),
+    },
+  });
+  let cdp;
+  try {
+    for (let i = 0; i < 60 && !cdp; i++) {
+      await sleep(500);
+      cdp = await chromium.connectOverCDP("http://127.0.0.1:9339").catch(() => null);
+    }
+    ok("desktop client started", !!cdp);
+    if (!cdp) return;
+    const page = cdp.contexts()[0].pages()[0];
+    const errors = watchErrors(page);
+    await page.getByLabel("Server").fill(BASE);
+    await page.getByLabel("Server").press("Tab");
+    await signIn(page);
+    await browseAndPlay(page, "desktop");
+    ok(`desktop: no page errors ${errors.join(" | ")}`, errors.length === 0);
+  } finally {
+    if (cdp) await cdp.close().catch(() => {});
+    client.kill();
+  }
+}
+
+(async () => {
+  fs.mkdirSync(shots, { recursive: true });
+  const browser = await chromium.launch({
+    channel: process.env.BROWSER_CHANNEL || undefined,
+    args: ["--autoplay-policy=no-user-gesture-required"],
+  });
+  try {
+    ok("server health", (await (await fetch(`${BASE}/health`)).text()) === "ok");
+    await browser_(browser);
+    if (DESKTOP_EXE) await desktop();
+  } catch (e) {
+    ok("run: " + e.message.split("\n")[0], false);
+  } finally {
+    await browser.close();
+  }
+})();

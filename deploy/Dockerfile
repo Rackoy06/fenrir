@@ -1,0 +1,22 @@
+# Server image: Fenrir Media Server plus the browser player. Build from the repo root:
+#   docker build -f deploy/Dockerfile -t fenrir-server .
+# NOT YET BUILT OR TESTED: no Docker on the development machine.
+FROM rust:1.101-trixie AS build
+RUN rustup target add wasm32-unknown-unknown && cargo install wasm-bindgen-cli --version 0.2.132 --locked
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release --locked -p fenrir-server
+RUN cargo build --release --locked -p fenrir-ui --features web --target wasm32-unknown-unknown
+RUN wasm-bindgen --target web --no-typescript --out-dir /web --out-name fenrir target/wasm32-unknown-unknown/release/fenrir.wasm
+RUN cp -r crates/ui/web/. /web/ && mkdir /config
+
+FROM debian:trixie-slim
+COPY --from=build /src/target/release/fenrir-server /usr/local/bin/
+COPY --from=build /web /usr/share/fenrir/web
+COPY --from=build --chown=568:568 /config /config
+ENV FENRIR_DATA=/config FENRIR_BIND=0.0.0.0:8940 FENRIR_WEB_DIR=/usr/share/fenrir/web
+USER 568:568
+EXPOSE 8940
+HEALTHCHECK --interval=30s --timeout=10s CMD ["fenrir-server", "health"]
+ENTRYPOINT ["fenrir-server"]

@@ -1,0 +1,331 @@
+//! Browsing UI shared by the web and desktop builds. Playback here uses the
+//! WebView's `<video>`; native engines are not implemented yet (ADR 0001).
+
+mod api;
+mod session;
+
+use api::Api;
+use dioxus::prelude::*;
+use fenrir_client::focus::{self, Direction, Rect};
+use fenrir_domain::{PRODUCT_NAME, api::*};
+use std::collections::BTreeMap;
+use std::rc::Rc;
+
+/// Focusable tiles in display order, keyed by position.
+type Tiles = Signal<BTreeMap<usize, Rc<MountedData>>>;
+
+fn main() {
+    dioxus::launch(app);
+}
+
+fn default_server() -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+        return origin;
+    }
+    "http://127.0.0.1:8940".into()
+}
+
+fn app() -> Element {
+    let session = use_signal(|| {
+        session::load().map(|s| {
+            let api = Api {
+                server: default_server(),
+                token: s.token.clone(),
+            };
+            (api, s)
+        })
+    });
+    let mut playing = use_signal(|| None::<Item>);
+    let last_focus = use_signal(|| 0usize);
+
+    rsx! {
+        style { {include_str!("../assets/app.css")} }
+        match (session(), playing()) {
+            (None, _) => rsx! { SignIn { session } },
+            (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
+            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus } },
+        }
+    }
+}
+
+#[component]
+fn SignIn(session: Signal<Option<(Api, Session)>>) -> Element {
+    let mut server = use_signal(default_server);
+    let mut username = use_signal(String::new);
+    let mut password = use_signal(String::new);
+    let mut code = use_signal(String::new);
+    let mut error = use_signal(String::new);
+    let status = use_resource(move || async move {
+        Api {
+            server: server(),
+            token: String::new(),
+        }
+        .status()
+        .await
+    });
+    let needs_setup = matches!(&*status.read(), Some(Ok(s)) if s.needs_setup);
+
+    let submit = move |event: FormEvent| async move {
+        event.prevent_default();
+        let mut api = Api {
+            server: server(),
+            token: String::new(),
+        };
+        let result = if needs_setup {
+            api.setup(&SetupRequest {
+                setup_code: code().trim().into(),
+                username: username(),
+                password: password(),
+            })
+            .await
+        } else {
+            api.login(&Credentials {
+                username: username(),
+                password: password(),
+            })
+            .await
+        };
+        match result {
+            Ok(s) => {
+                api.token = s.token.clone();
+                session::save(Some(&s));
+                session.set(Some((api, s)));
+            }
+            Err(message) => error.set(message),
+        }
+    };
+
+    rsx! {
+        main { class: "signin",
+            h1 { "{PRODUCT_NAME}" }
+            p { if needs_setup { "Create the administrator account." } else { "Sign in to your server." } }
+            form { onsubmit: submit,
+                if cfg!(not(target_arch = "wasm32")) {
+                    label { "Server" input { value: "{server}", onchange: move |e| server.set(e.value()) } }
+                }
+                if needs_setup {
+                    label { "Setup code (from the server log)" input { value: "{code}", oninput: move |e| code.set(e.value()) } }
+                }
+                label { "Username" input { value: "{username}", autocomplete: "username", oninput: move |e| username.set(e.value()) } }
+                label { "Password" input { r#type: "password", value: "{password}", oninput: move |e| password.set(e.value()) } }
+                button { r#type: "submit", if needs_setup { "Create account" } else { "Sign in" } }
+            }
+            p { class: "error", role: "alert", "{error}" }
+        }
+    }
+}
+
+#[component]
+fn Home(
+    api: Api,
+    is_admin: bool,
+    session: Signal<Option<(Api, Session)>>,
+    playing: Signal<Option<Item>>,
+    last_focus: Signal<usize>,
+) -> Element {
+    let mut tiles: Tiles = use_signal(BTreeMap::new);
+    let api_signal = use_signal(|| api);
+    let mut items = use_resource(move || async move { api_signal().items().await });
+    let mut series = use_resource(move || async move { api_signal().series().await });
+    let mut path = use_signal(String::new);
+    let mut notice = use_signal(String::new);
+
+    let add = move |event: FormEvent| async move {
+        event.prevent_default();
+        let library = NewLibrary {
+            name: "Library".into(),
+            path: path(),
+        };
+        notice.set("Scanning…".into());
+        match api_signal().add_and_scan(&library).await {
+            Ok(r) => {
+                path.set(String::new());
+                notice.set(format!("Added {} files", r.added));
+            }
+            Err(e) => notice.set(e),
+        }
+        items.restart();
+        series.restart();
+    };
+
+    let mut sign_out = move || {
+        session::save(None);
+        session.set(None);
+    };
+    // A remembered session may have expired or been revoked.
+    use_effect(move || {
+        if matches!(&*items.read(), Some(Err(e)) if e == "sign in required") {
+            sign_out();
+        }
+    });
+
+    // Arrow keys behave like a television remote.
+    let onkeydown = move |event: KeyboardEvent| async move {
+        let direction = match event.key() {
+            Key::ArrowUp => Direction::Up,
+            Key::ArrowDown => Direction::Down,
+            Key::ArrowLeft => Direction::Left,
+            Key::ArrowRight => Direction::Right,
+            _ => return,
+        };
+        event.prevent_default();
+        let mounted: Vec<(usize, Rc<MountedData>)> =
+            tiles.peek().iter().map(|(k, v)| (*k, v.clone())).collect();
+        let mut rects = Vec::new();
+        for (_, tile) in &mounted {
+            let Ok(r) = tile.get_client_rect().await else {
+                return;
+            };
+            rects.push(Rect {
+                x: r.origin.x,
+                y: r.origin.y,
+                width: r.size.width,
+                height: r.size.height,
+            });
+        }
+        let current = mounted
+            .iter()
+            .position(|(k, _)| k == &*last_focus.peek())
+            .unwrap_or(0);
+        if let Some(next) = focus::next(&rects, current, direction) {
+            let _ = mounted[next].1.set_focus(true).await;
+        }
+    };
+
+    rsx! {
+        main { class: "home", onkeydown,
+            header {
+                h1 { "{PRODUCT_NAME}" }
+                button {
+                    onclick: move |_| async move {
+                        // Signing out locally must work even if the server is unreachable.
+                        let _ = api_signal().logout().await;
+                        sign_out();
+                    },
+                    "Sign out"
+                }
+            }
+            if is_admin {
+                form { class: "add", onsubmit: add,
+                    input { placeholder: "Media folder on the server", value: "{path}", oninput: move |e| path.set(e.value()) }
+                    button { r#type: "submit", "Add library" }
+                    span { role: "status", "{notice}" }
+                }
+            }
+            if let Some(Ok(list)) = &*series.read() {
+                ul { class: "series",
+                    for s in list.iter() {
+                        li { "{s.series}" span { class: "badge", "{s.unwatched} of {s.total} unwatched" } }
+                    }
+                }
+            }
+            match &*items.read() {
+                None => rsx! { p { "Loading…" } },
+                Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
+                Some(Ok(page)) if page.items.is_empty() => rsx! { p { "No media yet." } },
+                Some(Ok(page)) => rsx! {
+                    div { class: "grid",
+                        for (index, item) in page.items.clone().into_iter().enumerate() {
+                            button {
+                                key: "{item.id}",
+                                class: "tile",
+                                onmounted: move |event| async move {
+                                    tiles.write().insert(index, event.data());
+                                    // Returning from the player restores the same tile.
+                                    if index == *last_focus.peek() {
+                                        let _ = event.data().set_focus(true).await;
+                                    }
+                                },
+                                onfocus: move |_| last_focus.set(index),
+                                onclick: move |_| playing.set(Some(item.clone())),
+                                strong { "{item.title}" }
+                                if let Some(name) = &item.series { small { "{name}" } }
+                                if item.watched { em { "Watched" } } else if item.position_ms > 0 { em { "In progress" } }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[component]
+fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
+    let api = use_signal(|| api);
+    let id = item.id;
+    let start = item.position_ms;
+    let url = use_resource(move || async move { api().stream_url(id).await });
+    let mut error = use_signal(String::new);
+
+    let save = move || async move {
+        let script = "const v = document.getElementById('player'); return v ? [v.currentTime, v.duration || 0] : [0, 0];";
+        let Ok([position, duration]) = document::eval(script).join::<[f64; 2]>().await else {
+            return;
+        };
+        if position <= 0.0 {
+            return;
+        }
+        let watched = duration > 0.0 && position / duration >= 0.9;
+        let position_ms = if watched {
+            0
+        } else {
+            (position * 1000.0) as i64
+        };
+        let _ = api()
+            .save_progress(
+                id,
+                &Progress {
+                    position_ms,
+                    watched,
+                },
+            )
+            .await;
+    };
+    let leave = move || async move {
+        save().await;
+        on_back.call(());
+    };
+
+    rsx! {
+        main {
+            class: "player",
+            tabindex: "0",
+            onkeydown: move |e: KeyboardEvent| async move {
+                if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
+                    e.prevent_default();
+                    leave().await;
+                }
+            },
+            button { onclick: move |_| leave(), "Back" }
+            span { "{item.title}" }
+            match &*url.read() {
+                None => rsx! { p { "Opening…" } },
+                Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
+                Some(Ok(src)) => rsx! {
+                    video {
+                        id: "player",
+                        src: "{src}",
+                        controls: true,
+                        autoplay: true,
+                        // Keeps iPhone from forcing its own fullscreen player.
+                        "playsinline": "true",
+                        onmounted: move |e| async move { let _ = e.data().set_focus(true).await; },
+                        onloadedmetadata: move |_| {
+                            if start > 0 {
+                                let seconds = start as f64 / 1000.0;
+                                document::eval(&format!("document.getElementById('player').currentTime = {seconds};"));
+                            }
+                        },
+                        onpause: move |_| save(),
+                        onended: move |_| save(),
+                        onerror: move |_| error.set("This device cannot play this file yet.".into()),
+                    }
+                    p { class: "error", role: "alert", "{error}" }
+                    p { "This prototype plays only formats the WebView supports. No transcoding yet." }
+                },
+            }
+        }
+    }
+}

@@ -1,0 +1,632 @@
+//! HTTP routes. Every handler that exposes media checks the caller's library access.
+
+use crate::{auth, scan};
+use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
+use axum::http::{HeaderValue, StatusCode, header, request::Parts};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post, put};
+use axum::{Json, Router};
+use fenrir_domain::api::*;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tower::ServiceExt;
+use tower_http::services::{ServeDir, ServeFile};
+use tower_http::set_header::SetResponseHeaderLayer;
+
+const TICKET_SECONDS: i64 = 12 * 3600;
+
+struct Ticket {
+    session: String,
+    item_id: i64,
+    expires_at: i64,
+}
+
+pub struct App {
+    db: Mutex<Connection>,
+    attempts: Mutex<auth::Attempts>,
+    tickets: Mutex<HashMap<String, Ticket>>,
+    scanning: tokio::sync::Mutex<()>,
+    /// Argon2 is deliberately expensive, so only a few may run at once.
+    hashing: Arc<tokio::sync::Semaphore>,
+    setup_code: String,
+    /// Compared against when a username does not exist, to level response times.
+    dummy_hash: String,
+}
+
+pub type Shared = Arc<App>;
+
+impl App {
+    pub fn new(db: Connection, setup_code: String) -> Shared {
+        Arc::new(App {
+            db: Mutex::new(db),
+            attempts: Default::default(),
+            tickets: Default::default(),
+            scanning: Default::default(),
+            hashing: Arc::new(tokio::sync::Semaphore::new(2)),
+            setup_code,
+            dummy_hash: auth::hash_password(&auth::random_hex::<16>()).expect("hashing works"),
+        })
+    }
+
+    pub fn needs_setup(&self) -> bool {
+        self.db()
+            .query_row("SELECT NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))
+            .unwrap_or(false)
+    }
+
+    fn db(&self) -> MutexGuard<'_, Connection> {
+        // A panic mid-query leaves SQLite consistent (transactions roll back).
+        self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+pub struct Failure(StatusCode, &'static str);
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        (self.0, self.1).into_response()
+    }
+}
+
+impl From<rusqlite::Error> for Failure {
+    fn from(error: rusqlite::Error) -> Self {
+        eprintln!("database error: {error}");
+        Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
+    }
+}
+
+type Reply<T> = Result<T, Failure>;
+
+const NOT_FOUND: Failure = Failure(StatusCode::NOT_FOUND, "not found");
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
+}
+
+pub struct User {
+    id: i64,
+    is_admin: bool,
+    session: String,
+}
+
+impl FromRequestParts<Shared> for User {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Reply<User> {
+        let denied = Failure(StatusCode::UNAUTHORIZED, "sign in required");
+        let Some(token) = parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.strip_prefix("Bearer "))
+        else {
+            return Err(denied);
+        };
+        let session = auth::digest(token);
+        user_for(&app.db(), &session)?.ok_or(denied)
+    }
+}
+
+fn user_for(db: &Connection, session: &str) -> rusqlite::Result<Option<User>> {
+    db.query_row(
+        "SELECT u.id, u.is_admin FROM sessions s JOIN users u ON u.id = s.user_id
+         WHERE s.token_hash = ?1 AND s.expires_at > ?2",
+        params![session, now()],
+        |r| {
+            Ok(User {
+                id: r.get(0)?,
+                is_admin: r.get(1)?,
+                session: session.to_string(),
+            })
+        },
+    )
+    .optional()
+}
+
+struct Admin;
+
+impl FromRequestParts<Shared> for Admin {
+    type Rejection = Failure;
+
+    async fn from_request_parts(parts: &mut Parts, app: &Shared) -> Reply<Admin> {
+        let user = User::from_request_parts(parts, app).await?;
+        if user.is_admin {
+            Ok(Admin)
+        } else {
+            Err(Failure(StatusCode::FORBIDDEN, "administrator only"))
+        }
+    }
+}
+
+/// SQL condition limiting rows to libraries the user (?1) may see.
+const VISIBLE: &str = "(EXISTS (SELECT 1 FROM users WHERE id = ?1 AND is_admin)
+    OR i.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1))";
+
+fn require_item(db: &Connection, user: &User, item_id: i64) -> Reply<()> {
+    let found: bool = db.query_row(
+        &format!("SELECT EXISTS (SELECT 1 FROM items i WHERE i.id = ?2 AND {VISIBLE})"),
+        params![user.id, item_id],
+        |r| r.get(0),
+    )?;
+    if found { Ok(()) } else { Err(NOT_FOUND) }
+}
+
+pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
+    let router = Router::new()
+        .route("/health", get(|| async { "ok" }))
+        .route("/api/status", get(status))
+        .route("/api/setup", post(setup))
+        .route("/api/login", post(login))
+        .route("/api/logout", post(logout))
+        .route("/api/users", post(create_user))
+        .route("/api/libraries", get(libraries).post(add_library))
+        .route("/api/libraries/{id}/scan", post(scan_library))
+        .route("/api/items", get(items))
+        .route("/api/series", get(series))
+        .route("/api/items/{id}/progress", put(set_progress))
+        .route("/api/items/{id}/ticket", post(ticket))
+        .route("/api/stream/{ticket}", get(stream))
+        .with_state(app);
+    let router = match web_dir {
+        Some(dir) => router.fallback_service(ServeDir::new(dir)),
+        None => router,
+    };
+    router
+        .layer(DefaultBodyLimit::max(64 * 1024))
+        // Web files keep stable names, so browsers must revalidate after an update.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("no-cache"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_FRAME_OPTIONS,
+            HeaderValue::from_static("DENY"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("no-referrer"),
+        ))
+}
+
+fn validate(username: &str, password: &str) -> Reply<()> {
+    if username.trim().is_empty() || username.len() > 64 {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "username must be 1 to 64 characters",
+        ));
+    }
+    if !(10..=256).contains(&password.len()) {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "password must be 10 to 256 characters",
+        ));
+    }
+    Ok(())
+}
+
+/// Runs password work off the async threads, refusing when already saturated.
+/// The permit moves into the closure, so dropped requests cannot free it early.
+async fn password_work<T: Send + 'static>(
+    app: &App,
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Reply<T> {
+    let permit = app
+        .hashing
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| Failure(StatusCode::TOO_MANY_REQUESTS, "server is busy, try again"))?;
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        work()
+    })
+    .await
+    .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))
+}
+
+async fn hash(app: &App, password: String) -> Reply<String> {
+    password_work(app, move || auth::hash_password(&password))
+        .await?
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))
+}
+
+fn start_session(
+    db: &Connection,
+    user_id: i64,
+    username: String,
+    is_admin: bool,
+) -> Reply<Json<Session>> {
+    let token = auth::random_hex::<32>();
+    db.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?;
+    db.execute(
+        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)",
+        params![auth::digest(&token), user_id, now() + auth::SESSION_SECONDS],
+    )?;
+    Ok(Json(Session {
+        token,
+        username,
+        is_admin,
+    }))
+}
+
+fn throttle(app: &App, key: &str) -> Reply<()> {
+    if app
+        .attempts
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .allow(key)
+    {
+        Ok(())
+    } else {
+        Err(Failure(
+            StatusCode::TOO_MANY_REQUESTS,
+            "too many attempts, try again later",
+        ))
+    }
+}
+
+async fn status(State(app): State<Shared>) -> Json<Status> {
+    Json(Status {
+        needs_setup: app.needs_setup(),
+    })
+}
+
+async fn setup(State(app): State<Shared>, Json(body): Json<SetupRequest>) -> Reply<Json<Session>> {
+    if !app.needs_setup() {
+        return Err(Failure(StatusCode::CONFLICT, "setup is already complete"));
+    }
+    throttle(&app, "//setup")?;
+    if auth::digest(&body.setup_code) != auth::digest(&app.setup_code) {
+        return Err(Failure(StatusCode::UNAUTHORIZED, "wrong setup code"));
+    }
+    validate(&body.username, &body.password)?;
+    let password_hash = hash(&app, body.password).await?;
+    let db = app.db();
+    // One statement, so two racing requests cannot both create an administrator.
+    let created = db.execute(
+        "INSERT INTO users (username, password_hash, is_admin)
+         SELECT ?1, ?2, 1 WHERE NOT EXISTS (SELECT 1 FROM users)",
+        params![body.username, password_hash],
+    )?;
+    if created == 0 {
+        return Err(Failure(StatusCode::CONFLICT, "setup is already complete"));
+    }
+    start_session(&db, db.last_insert_rowid(), body.username, true)
+}
+
+async fn login(State(app): State<Shared>, Json(body): Json<Credentials>) -> Reply<Json<Session>> {
+    if body.username.len() > 64 || body.password.len() > 256 {
+        return Err(Failure(
+            StatusCode::UNAUTHORIZED,
+            "wrong username or password",
+        ));
+    }
+    let key = body.username.to_lowercase();
+    throttle(&app, &key)?;
+    let found: Option<(i64, String, String, bool)> = app
+        .db()
+        .query_row(
+            "SELECT id, username, password_hash, is_admin FROM users WHERE username = ?1",
+            [&body.username],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let stored = found
+        .as_ref()
+        .map_or_else(|| app.dummy_hash.clone(), |f| f.2.clone());
+    let matches =
+        password_work(&app, move || auth::verify_password(&body.password, &stored)).await?;
+    match found {
+        Some((id, username, _, is_admin)) if matches => {
+            app.attempts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clear(&key);
+            start_session(&app.db(), id, username, is_admin)
+        }
+        _ => Err(Failure(
+            StatusCode::UNAUTHORIZED,
+            "wrong username or password",
+        )),
+    }
+}
+
+async fn logout(State(app): State<Shared>, user: User) -> Reply<StatusCode> {
+    app.db().execute(
+        "DELETE FROM sessions WHERE token_hash = ?1",
+        [&user.session],
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[derive(Deserialize)]
+struct NewUser {
+    username: String,
+    password: String,
+    library_ids: Vec<i64>,
+}
+
+async fn create_user(
+    State(app): State<Shared>,
+    _: Admin,
+    Json(body): Json<NewUser>,
+) -> Reply<StatusCode> {
+    validate(&body.username, &body.password)?;
+    let password_hash = hash(&app, body.password).await?;
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO users (username, password_hash, is_admin) VALUES (?1, ?2, 0)",
+        params![body.username, password_hash],
+    )
+    .map_err(|_| Failure(StatusCode::CONFLICT, "username is taken"))?;
+    let user_id = tx.last_insert_rowid();
+    for library_id in body.library_ids {
+        tx.execute(
+            "INSERT INTO user_libraries (user_id, library_id) VALUES (?1, ?2)",
+            params![user_id, library_id],
+        )
+        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "unknown or repeated library"))?;
+    }
+    tx.commit()?;
+    Ok(StatusCode::CREATED)
+}
+
+async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Library>>> {
+    let db = app.db();
+    let rows = db
+        .prepare(
+            "SELECT id, name FROM libraries WHERE ?2 OR id IN
+             (SELECT library_id FROM user_libraries WHERE user_id = ?1) ORDER BY name",
+        )?
+        .query_map(params![user.id, user.is_admin], |r| {
+            Ok(Library {
+                id: r.get(0)?,
+                name: r.get(1)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(Json(rows))
+}
+
+async fn add_library(
+    State(app): State<Shared>,
+    _: Admin,
+    Json(body): Json<NewLibrary>,
+) -> Reply<Json<Library>> {
+    let path = std::fs::canonicalize(&body.path)
+        .ok()
+        .filter(|p| p.is_dir())
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "not a readable directory"))?;
+    let name = body.name.trim().to_owned();
+    if name.is_empty() {
+        return Err(Failure(StatusCode::BAD_REQUEST, "name is required"));
+    }
+    let db = app.db();
+    db.execute(
+        "INSERT INTO libraries (name, path) VALUES (?1, ?2)",
+        params![name, path],
+    )
+    .map_err(|_| Failure(StatusCode::CONFLICT, "that directory is already a library"))?;
+    Ok(Json(Library {
+        id: db.last_insert_rowid(),
+        name,
+    }))
+}
+
+async fn scan_library(
+    State(app): State<Shared>,
+    _: Admin,
+    UrlPath(id): UrlPath<i64>,
+) -> Reply<Json<ScanReport>> {
+    let _one_at_a_time = app.scanning.lock().await;
+    let (root, known) = {
+        let db = app.db();
+        let root: String = db
+            .query_row("SELECT path FROM libraries WHERE id = ?1", [id], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .ok_or(NOT_FOUND)?;
+        (PathBuf::from(root), scan::known(&db, id)?)
+    };
+    let unchanged = std::fs::canonicalize(&root).is_ok_and(|p| p == root);
+    let plan = tokio::task::spawn_blocking(move || {
+        if unchanged {
+            scan::plan(&root, &known)
+        } else {
+            Err(std::io::ErrorKind::NotFound.into())
+        }
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or(Failure(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "library directory is not readable; nothing changed",
+    ))?;
+    Ok(Json(scan::apply(&mut app.db(), id, plan)?))
+}
+
+/// One row per item, preferring an edition whose file is present.
+const ITEMS: &str = "FROM items i
+    JOIN edition_items ei ON ei.item_id = i.id
+    LEFT JOIN watched w ON w.item_id = i.id AND w.user_id = ?1
+    LEFT JOIN resume r ON r.edition_id = ei.edition_id AND r.user_id = ?1
+    WHERE EXISTS (SELECT 1 FROM files f WHERE f.edition_id = ei.edition_id AND f.present)";
+
+#[derive(Deserialize)]
+struct ItemQuery {
+    library_id: Option<i64>,
+    #[serde(default)]
+    offset: i64,
+    limit: Option<i64>,
+}
+
+async fn items(
+    State(app): State<Shared>,
+    user: User,
+    Query(query): Query<ItemQuery>,
+) -> Reply<Json<Page<Item>>> {
+    let db = app.db();
+    let from = format!("{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)");
+    let total = db.query_row(
+        &format!("SELECT COUNT(DISTINCT i.id) {from}"),
+        params![user.id, query.library_id],
+        |r| r.get(0),
+    )?;
+    let sql = format!(
+        "SELECT i.id, i.library_id, i.title, i.series, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0)
+         {from} GROUP BY i.id ORDER BY i.series, i.title, i.id LIMIT ?3 OFFSET ?4"
+    );
+    let limit = query.limit.unwrap_or(100).clamp(1, 500);
+    let items = db
+        .prepare(&sql)?
+        .query_map(
+            params![user.id, query.library_id, limit, query.offset.max(0)],
+            |r| {
+                Ok(Item {
+                    id: r.get(0)?,
+                    library_id: r.get(1)?,
+                    title: r.get(2)?,
+                    series: r.get(3)?,
+                    position_ms: r.get(4)?,
+                    watched: r.get(5)?,
+                })
+            },
+        )?
+        .collect::<Result<_, _>>()?;
+    Ok(Json(Page { items, total }))
+}
+
+async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesCount>>> {
+    let db = app.db();
+    let sql = format!(
+        "SELECT i.series, COUNT(DISTINCT i.id), COUNT(DISTINCT CASE WHEN COALESCE(w.watched, 0) = 0 THEN i.id END)
+         {ITEMS} AND {VISIBLE} AND i.series IS NOT NULL
+         GROUP BY i.library_id, i.series ORDER BY i.series"
+    );
+    let rows = db
+        .prepare(&sql)?
+        .query_map([user.id], |r| {
+            Ok(SeriesCount {
+                series: r.get(0)?,
+                total: r.get(1)?,
+                unwatched: r.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(Json(rows))
+}
+
+async fn set_progress(
+    State(app): State<Shared>,
+    user: User,
+    UrlPath(id): UrlPath<i64>,
+    Json(body): Json<Progress>,
+) -> Reply<StatusCode> {
+    if body.position_ms < 0 {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "position cannot be negative",
+        ));
+    }
+    let mut db = app.db();
+    require_item(&db, &user, id)?;
+    let tx = db.transaction()?;
+    tx.execute(
+        "INSERT INTO watched (user_id, item_id, watched) VALUES (?1, ?2, ?3)
+         ON CONFLICT DO UPDATE SET watched = excluded.watched",
+        params![user.id, id, body.watched],
+    )?;
+    tx.execute(
+        "INSERT INTO resume (user_id, edition_id, position_ms)
+         SELECT ?1, edition_id, ?3 FROM edition_items WHERE item_id = ?2
+         ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms",
+        params![user.id, id, body.position_ms],
+    )?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ticket(
+    State(app): State<Shared>,
+    user: User,
+    UrlPath(id): UrlPath<i64>,
+) -> Reply<Json<StreamTicket>> {
+    require_item(&app.db(), &user, id)?;
+    let token = auth::random_hex::<32>();
+    let mut tickets = app.tickets.lock().unwrap_or_else(|e| e.into_inner());
+    tickets.retain(|_, t| t.expires_at > now());
+    tickets.insert(
+        token.clone(),
+        Ticket {
+            session: user.session,
+            item_id: id,
+            expires_at: now() + TICKET_SECONDS,
+        },
+    );
+    Ok(Json(StreamTicket {
+        url: format!("/api/stream/{token}"),
+    }))
+}
+
+/// A ticket works only while its session and library access are still valid.
+async fn stream(
+    State(app): State<Shared>,
+    UrlPath(token): UrlPath<String>,
+    request: Request,
+) -> Reply<Response> {
+    let (session, item_id) = app
+        .tickets
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&token)
+        .filter(|t| t.expires_at > now())
+        .map(|t| (t.session.clone(), t.item_id))
+        .ok_or(NOT_FOUND)?;
+    let (root, relative) = {
+        let db = app.db();
+        let user = user_for(&db, &session)?.ok_or(NOT_FOUND)?;
+        require_item(&db, &user, item_id)?;
+        db.query_row(
+            "SELECT l.path, f.rel_path FROM edition_items ei
+             JOIN files f ON f.edition_id = ei.edition_id AND f.present
+             JOIN libraries l ON l.id = f.library_id
+             WHERE ei.item_id = ?1 ORDER BY f.id LIMIT 1",
+            [item_id],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+        )
+        .optional()?
+        .ok_or(NOT_FOUND)?
+    };
+    // Re-check after resolving links: the tree may have changed since the scan.
+    let stored = PathBuf::from(root);
+    let root = tokio::fs::canonicalize(&stored)
+        .await
+        .map_err(|_| NOT_FOUND)?;
+    if root != stored {
+        return Err(NOT_FOUND);
+    }
+    let path = tokio::fs::canonicalize(root.join(relative))
+        .await
+        .map_err(|_| NOT_FOUND)?;
+    if !path.starts_with(&root) {
+        return Err(NOT_FOUND);
+    }
+    let response = ServeFile::new(path)
+        .oneshot(request)
+        .await
+        .expect("infallible");
+    Ok(response.into_response())
+}

@@ -1,0 +1,37 @@
+# Roadmap
+
+Phases follow specification section 31. A box is ticked only when the item is
+implemented **and** tested.
+
+## Next, in order (owner priority, 2027-01-01)
+1. Build and run the server image in a non-production Docker environment and
+   repeat the end-to-end test against the container.
+2. Move the end-to-end test into the repository.
+3. libmpv/mpv playback on Windows (HEVC Main 10, dual audio, ASS).
+4. ffprobe, stored track preferences, then remux and transcoding.
+
+## Phase 0: research and feasibility
+- [x] Research and licence survey of candidate foundations (dependency audit still open)
+- [x] Architecture decision records, independently reviewed
+- [x] Shared client core with web and Windows desktop renderers
+- [ ] Android TV spike: emulator or device, D-pad, native player
+- [ ] Apple TV spike (needs a Mac, hardware, owner approval for Apple fees)
+- [ ] libmpv desktop playback spike
+- [ ] Shoko read-only spike against a real server (needs URL and API key)
+- [ ] Performance targets and a repeatable benchmark
+
+## Phase 1: server foundation
+Database, authentication, API, scanning, metadata providers, Docker, web admin.
+
+## Phase 2: shared application and playback
+Two products (owner requirement, 2027-01-01): **Fenrir Media Server** (Docker)
+and **Fenrir**, a client-only download with no server code. See DEPLOYMENT.md.
+Direct Play, remux, transcoding, subtitles, track preferences, progress sync.
+
+## Phase 3: Shoko, grouping, episode counts, segments, collections
+## Phase 4: remote access, sharing, mobile and TV clients
+## Phase 5: Mediarr, migration, Watch Together, downloads, Live TV, hardening
+
+## Proposed performance targets (not yet measured)
+Idle server RSS under 100 MB; idle CPU about 0%; start under 1 s; library page
+of 100 items under 50 ms at 50,000 items; no re-probe of unchanged files.
