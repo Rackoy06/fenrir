@@ -140,7 +140,7 @@ pub fn Settings(
         }
         if is_admin {
             h3 { "Add another library" }
-            form { class: "row", onsubmit: add,
+            form { class: "row settings-form", onsubmit: add,
                 input { placeholder: "Name", value: "{name}", oninput: move |e| name.set(e.value()) }
                 MediaSelect { label: "Type of library", value: media(), on_pick: move |v| media.set(v) }
                 input { class: "grow", placeholder: "Folder on the server, e.g. /media/anime", value: "{path}", oninput: move |e| path.set(e.value()) }
