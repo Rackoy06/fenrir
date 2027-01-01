@@ -23,6 +23,8 @@ implemented **and** tested.
 Database, authentication, API, scanning, metadata providers, Docker, web admin.
 
 ## Phase 2: shared application and playback
+Includes the customisation schema (specification addendum): design it before the
+UI grows, so screens are built from configurable parts.
 Two products (owner requirement, 2027-01-01): **Fenrir Media Server** (Docker)
 and **Fenrir**, a client-only download with no server code. See DEPLOYMENT.md.
 Direct Play, remux, transcoding, subtitles, track preferences, progress sync.

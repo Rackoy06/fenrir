@@ -1240,3 +1240,21 @@ transcoding, and the server admin web UI (it may host the browser player).
 It runs without Docker and ships with no server process, server database, media
 scanner or server mode. It still does normal browsing and playback. Client code
 and API contracts are shared across platforms behind a clear dependency boundary.
+
+## Addendum, 2027-01-01: deep interface customisation (owner requirement)
+
+A first-class design requirement on **every** player app: PC, web, mobile and TV.
+
+- Users can rearrange the interface and change colours, layout and appearance.
+  Jellyfin's custom CSS is the benchmark for flexibility.
+- The server administrator can enable or disable syncing. When enabled,
+  customisation follows the user's account across devices. Local customisation
+  always works.
+- Presets can be exported and imported, including onto a different server.
+  They carry settings only: no credentials, server-specific IDs or watch history.
+
+Design direction (proposed by the agents, not yet built): a versioned,
+platform-neutral appearance and layout schema in the client core, applied by
+both web and native renderers; validation on import; optional per-platform
+overrides; layouts that keep remote-control focus usable on TVs. Arbitrary CSS
+can only be an optional extra for web renderers.
