@@ -682,6 +682,7 @@ async fn fake_tmdb() -> String {
             json!({"id": id, "title": title, "release_date": "1999-03-30",
                    "overview": "A film.", "poster_path": "/film.jpg", "vote_average": 8.2,
                    "genres": [{"name": "Action"}],
+                   "belongs_to_collection": {"name": "The Matrix Collection"},
                    "recommendations": {"results": [{"id": 3 - id}]},
                    "credits": {"cast": [
                        {"name": "Keanu", "character": "Neo", "profile_path": "/neo.jpg"}]}})
@@ -1059,4 +1060,50 @@ async fn recommendations_come_from_the_library() {
         (&json!(2), &json!(3))
     );
     assert_eq!(state["problem"], Value::Null);
+}
+
+#[tokio::test]
+async fn films_in_a_series_form_a_collection() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("The Matrix.mkv", b"one");
+    let library = s.fetched(&token, "movies").await;
+    let url = format!("/api/collections?library_id={library}");
+    // One film alone is not offered as a set.
+    assert_eq!(s.call("GET", &url, &token, Value::Null).await.1, json!([]));
+    s.write("The Matrix Reloaded.mkv", b"two!");
+    s.scan(&token, library).await;
+    s.settled(&token).await;
+    let (_, all) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!(all[0]["films"], 2);
+    let inside = "collection=The%20Matrix%20Collection";
+    assert_eq!(s.titles(&token, inside).await.len(), 2);
+}
+
+#[tokio::test]
+async fn continue_watching_offers_what_comes_next() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("Show/Show S01E01.mkv", b"one");
+    s.write("Show/Show S01E02.mkv", b"two!");
+    s.fetched(&token, "tv").await;
+    let next = || s.call("GET", "/api/continue", &token, Value::Null);
+    assert_eq!(next().await.1, json!([]));
+
+    let (_, inside) = s
+        .call("GET", "/api/items?series=Show", &token, Value::Null)
+        .await;
+    let (first, second) = (&inside["items"][0]["id"], &inside["items"][1]["id"]);
+    let url = format!("/api/items/{first}/progress");
+    let half = json!({"position_ms": 500, "watched": false});
+    s.call("PUT", &url, &token, half).await;
+    assert_eq!(next().await.1[0]["id"], *first);
+
+    let done = json!({"position_ms": 0, "watched": true});
+    s.call("PUT", &url, &token, done.clone()).await;
+    assert_eq!(next().await.1[0]["id"], *second);
+
+    let url = format!("/api/items/{second}/progress");
+    s.call("PUT", &url, &token, done).await;
+    assert_eq!(next().await.1, json!([]));
 }

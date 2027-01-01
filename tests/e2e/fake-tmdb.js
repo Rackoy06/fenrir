@@ -25,6 +25,18 @@ const episodes = ["First", "Second", "Third"].map((name, i) => ({
   overview: `The ${name.toLowerCase()} episode.`,
 }));
 
+const film = (id, title) => ({
+  id,
+  title,
+  release_date: `20${id}-01-01`,
+  overview: `${title}.`,
+  poster_path: "/moon.png",
+  genres: [{ name: "Adventure" }],
+  belongs_to_collection: { name: "Moon Collection", poster_path: "/moon.png" },
+  recommendations: { results: [{ id: 43 - id }] },
+});
+const moons = { "Moon One": film(21, "Moon One"), "Moon Two": film(22, "Moon Two") };
+
 // Shoko, under /shoko: one group of two series.
 const series = (id, name, date) => ({
   IDs: { ID: id, TopLevelGroup: 5 },
@@ -73,7 +85,15 @@ http
       response.end(JSON.stringify(reply ? reply() : {}));
       return;
     }
+    if (url.pathname === "/3/search/movie") {
+      const found = moons[url.searchParams.get("query")];
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ results: found ? [found] : [] }));
+      return;
+    }
     const replies = {
+      "/3/movie/21": moons["Moon One"],
+      "/3/movie/22": moons["Moon Two"],
       "/3/configuration": {},
       "/3/search/tv": { results: url.searchParams.get("query") === "Aurora Test" ? [show] : [] },
       "/3/tv/7": show,

@@ -89,6 +89,43 @@ impl Api {
         self.json(Method::GET, &path, None::<&()>).await
     }
 
+    /// The episode to play next in a show: one left part-way, else the first
+    /// unwatched, else the first.
+    pub async fn next_episode(&self, library: i64, show: &str) -> Result<Option<Item>, String> {
+        let episodes = self
+            .items(Some(library), "title", false, Some(show))
+            .await?
+            .items;
+        let next = episodes
+            .iter()
+            .position(|e| !e.watched && e.position_ms > 0)
+            .or_else(|| episodes.iter().position(|e| !e.watched))
+            .unwrap_or(0);
+        Ok(episodes.into_iter().nth(next))
+    }
+
+    pub async fn continue_watching(&self) -> Result<Vec<Item>, String> {
+        self.json(Method::GET, "/api/continue", None::<&()>).await
+    }
+
+    pub async fn collections(&self, library: i64) -> Result<Vec<Collection>, String> {
+        let path = format!("/api/collections?library_id={library}");
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn collection(&self, library: i64, name: &str) -> Result<Page<Item>, String> {
+        let path = format!(
+            "/api/items?limit=500&library_id={library}&collection={}",
+            encode(name)
+        );
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn similar(&self, target: &Target) -> Result<Vec<Item>, String> {
+        let path = format!("/api/details/similar?{}", query(target));
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
     pub async fn libraries(&self) -> Result<Vec<Library>, String> {
         self.json(Method::GET, "/api/libraries", None::<&()>).await
     }

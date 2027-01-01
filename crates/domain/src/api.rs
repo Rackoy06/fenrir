@@ -230,6 +230,14 @@ pub struct ShokoStatus {
     pub total: i64,
 }
 
+/// Films that belong together, such as one film series.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Collection {
+    pub name: String,
+    pub poster: Option<String>,
+    pub films: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeriesCount {
     pub library_id: i64,

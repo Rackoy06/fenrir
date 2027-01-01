@@ -1295,3 +1295,14 @@ in (an own key is optional), and Shoko for anime when built. Each film, show
 and episode can be refreshed, edited and re-matched. Opening one shows its
 description, cast and ratings. Posters carry a watched tick in the top right,
 as in Plex, and shows carry a count of unwatched episodes.
+
+## Addendum, 2027-01-01 (owner): browsing
+
+The logo in the top left is the Home button. Home shows Continue watching and
+then one sideways strip, with arrows, per library; a library's own page shows
+everything as a grid. Movie libraries have a Collections tab. Pointing at a
+poster dims it and puts Play in the middle, with editing under a "⋮" button;
+clicking elsewhere opens its page (description, rating, cast, recommended).
+Where nothing can hover, as on a TV, clicking opens the page, which has Play.
+The full name is used wherever it fits; the single F only where it does not,
+such as app icons.

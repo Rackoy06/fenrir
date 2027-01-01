@@ -16,8 +16,13 @@ in its target setting. Anything not listed is not started.
 | Audio conversion to AAC and MKV repackaging (HLS) | Verified with an AC3 test film in Chrome-family browsers; not on Apple devices |
 | Posters, titles, descriptions, ratings and cast from TMDB (films, shows, episodes) | Verified against a stand-in TMDB; not yet with a real library |
 | Media page with Play/Resume, mark watched, edit, refresh and change match | Verified (end-to-end; change match by API test) |
-| Watched tick and unwatched-episode count on posters, quick play button | Verified (end-to-end) |
+| Watched tick and unwatched-episode count on posters | Verified (end-to-end) |
 | Link an anime library to Shoko: groups as shows, series as seasons, its titles, artwork and cast | Verified against a stand-in Shoko; not yet against a real one |
+| Home: Continue watching, then a scrolling strip per library; the logo goes home | Verified (API and end-to-end) |
+| Collections tab in movie libraries (film series with two or more films) | Verified (API and end-to-end, stand-in TMDB) |
+| Recommended on film and show pages, from your own library | Verified (API and end-to-end for films) |
+| Play in the middle of a poster and a "⋮" menu on hover; touch and TV open the page instead | Verified in Chromium; not on a real phone or TV |
+| F app icon for browser tab, home screen and Windows window | Icons served; not checked on a device |
 | Own TMDB key in Settings | Verified (API tests) |
 | Sort by title or date added, unwatched-only filter | Verified (API and end-to-end tests) |
 | Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |

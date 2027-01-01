@@ -171,6 +171,13 @@ ALTER TABLE item_meta ADD COLUMN similar TEXT;
 ALTER TABLE show_meta ADD COLUMN genres TEXT;
 ALTER TABLE show_meta ADD COLUMN similar TEXT;
 "#,
+    // Continue Watching needs to know when; Collections need the film series.
+    r#"
+ALTER TABLE resume ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE watched ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE item_meta ADD COLUMN collection TEXT;
+ALTER TABLE item_meta ADD COLUMN collection_poster TEXT;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

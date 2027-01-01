@@ -135,6 +135,12 @@ fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64)
+}
+
 pub struct User {
     pub(crate) id: i64,
     is_admin: bool,
@@ -226,6 +232,8 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         )
         .route("/api/libraries/{id}/scan", post(scan_library))
         .route("/api/items", get(items))
+        .route("/api/continue", get(continue_watching))
+        .route("/api/collections", get(collections))
         .route("/api/series", get(series))
         .route("/api/items/{id}/progress", put(set_progress))
         .route("/api/items/{id}/ticket", post(ticket))
@@ -935,6 +943,8 @@ struct ItemQuery {
     group: bool,
     /// Only the episodes of this show.
     series: Option<String>,
+    /// Only the films of this collection, oldest first.
+    collection: Option<String>,
 }
 
 async fn items(
@@ -953,7 +963,8 @@ async fn items(
         IN ('tv', 'anime') THEN COALESCE(m.show, i.series) END)";
     let from = format!(
         "{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)
-         AND (?3 IS NULL OR COALESCE(m.show, i.series) = ?3){unwatched}"
+         AND (?3 IS NULL OR COALESCE(m.show, i.series) = ?3)
+         AND (?4 IS NULL OR m.collection = ?4){unwatched}"
     );
     let grouped = query.group && query.series.is_none();
     let key = if grouped {
@@ -969,6 +980,7 @@ async fn items(
     // Episodes follow their numbers; any without one come last.
     const EPISODE: &str = "m.season IS NULL, m.season, m.episode, i.title COLLATE NOCASE, i.id";
     let order = match query.sort.as_str() {
+        _ if query.collection.is_some() => "m.year, i.title COLLATE NOCASE, i.id".to_string(),
         "title_desc" => {
             format!("{name} DESC, m.season DESC, m.episode DESC, i.title COLLATE NOCASE DESC, i.id")
         }
@@ -978,7 +990,7 @@ async fn items(
     };
     let total = db.query_row(
         &format!("SELECT COUNT(DISTINCT {key}) {from}"),
-        params![user.id, query.library_id, query.series],
+        params![user.id, query.library_id, query.series, query.collection],
         |r| r.get(0),
     )?;
     let (title, episodes, unwatched_count, details) = if grouped {
@@ -1004,7 +1016,7 @@ async fn items(
     };
     let sql = format!(
         "SELECT i.id, i.library_id, {title}, {SHOW}, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0), {episodes}, {unwatched_count}, {details}
-         {from} GROUP BY {key} ORDER BY {order} LIMIT ?4 OFFSET ?5"
+         {from} GROUP BY {key} ORDER BY {order} LIMIT ?5 OFFSET ?6"
     );
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let items = db
@@ -1014,6 +1026,7 @@ async fn items(
                 user.id,
                 query.library_id,
                 query.series,
+                query.collection,
                 limit,
                 query.offset.max(0)
             ],
@@ -1037,6 +1050,109 @@ async fn items(
         )?
         .collect::<Result<_, _>>()?;
     Ok(Json(Page { items, total }))
+}
+
+const CONTINUE: usize = 20;
+
+/// What was left part-way, and the next episode of shows being followed, most
+/// recently watched first.
+async fn continue_watching(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Item>>> {
+    const SHOW: &str = "(CASE WHEN (SELECT media FROM libraries WHERE id = i.library_id)
+        IN ('tv', 'anime') THEN COALESCE(m.show, i.series) END)";
+    // Shows' episodes in order, so "the next one" is simply what follows.
+    let sql = format!(
+        "SELECT i.id, i.library_id, COALESCE(s.title, m.title, i.title), {SHOW},
+           COALESCE(s.poster, m.poster), COALESCE(s.year, m.year), m.season, m.episode,
+           COALESCE(w.watched, 0), COALESCE(MAX(r.position_ms), 0),
+           MAX(COALESCE(w.updated_at, 0), COALESCE(MAX(r.updated_at), 0))
+         {ITEMS} AND {VISIBLE}
+         GROUP BY i.id
+         ORDER BY i.library_id, {SHOW}, m.season IS NULL, m.season, m.episode,
+           i.title COLLATE NOCASE"
+    );
+    let rows: Vec<(Item, i64)> = app
+        .db()
+        .prepare(&sql)?
+        .query_map([user.id], |r| {
+            let watched: bool = r.get(8)?;
+            let item = Item {
+                id: r.get(0)?,
+                library_id: r.get(1)?,
+                title: r.get(2)?,
+                series: r.get(3)?,
+                poster: r.get(4)?,
+                year: r.get(5)?,
+                season: r.get(6)?,
+                episode: r.get(7)?,
+                watched,
+                position_ms: if watched { 0 } else { r.get(9)? },
+                episodes: 0,
+                unwatched: 0,
+                season_title: None,
+            };
+            Ok((item, r.get(10)?))
+        })?
+        .collect::<Result<_, _>>()?;
+
+    let mut found: Vec<(i64, Item)> = Vec::new();
+    for group in rows.chunk_by(|a, b| {
+        a.0.series.is_some() && (a.0.library_id, &a.0.series) == (b.0.library_id, &b.0.series)
+    }) {
+        // The most recently touched episode says where the viewer is.
+        let Some((last, (item, at))) = group
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, at))| *at > 0)
+            .max_by_key(|(_, (_, at))| *at)
+        else {
+            continue;
+        };
+        let next = if item.position_ms > 0 {
+            Some(item)
+        } else if item.watched {
+            group[last + 1..].iter().map(|g| &g.0).find(|i| !i.watched)
+        } else {
+            None
+        };
+        if let Some(next) = next {
+            found.push((*at, next.clone()));
+        }
+    }
+    found.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    Ok(Json(
+        found.into_iter().take(CONTINUE).map(|(_, i)| i).collect(),
+    ))
+}
+
+#[derive(Deserialize)]
+struct CollectionQuery {
+    library_id: i64,
+}
+
+/// Collections with at least two films here: one film alone is not a set.
+async fn collections(
+    State(app): State<Shared>,
+    user: User,
+    Query(query): Query<CollectionQuery>,
+) -> Reply<Json<Vec<Collection>>> {
+    let db = app.db();
+    let sql = format!(
+        "SELECT m.collection, MAX(m.collection_poster), COUNT(DISTINCT COALESCE(m.tmdb_id, i.id))
+         {ITEMS} AND {VISIBLE} AND i.library_id = ?2 AND m.collection != ''
+         GROUP BY m.collection HAVING COUNT(DISTINCT COALESCE(m.tmdb_id, i.id)) > 1
+         ORDER BY m.collection COLLATE NOCASE"
+    );
+    let rows = db
+        .prepare(&sql)?
+        .query_map(params![user.id, query.library_id], |r| {
+            Ok(Collection {
+                name: r.get(0)?,
+                poster: r.get(1)?,
+                films: r.get(2)?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(Json(rows))
 }
 
 async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesCount>>> {
@@ -1076,15 +1192,16 @@ async fn set_progress(
     require_item(&db, &user, id)?;
     let tx = db.transaction()?;
     tx.execute(
-        "INSERT INTO watched (user_id, item_id, watched) VALUES (?1, ?2, ?3)
-         ON CONFLICT DO UPDATE SET watched = excluded.watched",
-        params![user.id, id, body.watched],
+        "INSERT INTO watched (user_id, item_id, watched, updated_at) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT DO UPDATE SET watched = excluded.watched, updated_at = excluded.updated_at",
+        params![user.id, id, body.watched, now_ms()],
     )?;
     tx.execute(
-        "INSERT INTO resume (user_id, edition_id, position_ms)
-         SELECT ?1, edition_id, ?3 FROM edition_items WHERE item_id = ?2
-         ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms",
-        params![user.id, id, body.position_ms],
+        "INSERT INTO resume (user_id, edition_id, position_ms, updated_at)
+         SELECT ?1, edition_id, ?3, ?4 FROM edition_items WHERE item_id = ?2
+         ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms,
+             updated_at = excluded.updated_at",
+        params![user.id, id, body.position_ms, now_ms()],
     )?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)

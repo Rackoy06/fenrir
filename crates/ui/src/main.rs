@@ -3,22 +3,39 @@
 
 mod api;
 mod brand;
+mod grid;
 mod page;
 mod session;
 mod settings;
 
 use api::Api;
 use dioxus::prelude::*;
-use fenrir_client::focus::{self, Direction, Rect};
 use fenrir_domain::api::*;
-use std::collections::BTreeMap;
-use std::rc::Rc;
-
-/// Focusable tiles in display order, keyed by position.
-type Tiles = Signal<BTreeMap<usize, Rc<MountedData>>>;
+use grid::{Section, Shelves};
+use page::Nav;
 
 /// The show being browsed: its library and name.
 type Show = Option<(i64, String)>;
+
+/// A movie library shows all its films, its collections, or one collection.
+#[derive(Clone, PartialEq)]
+enum Tab {
+    All,
+    Collections,
+    Collection(String),
+}
+
+/// What the main area lists.
+#[derive(Clone, PartialEq)]
+enum Listing {
+    /// A strip per library, after what is being watched.
+    Home(Vec<Section>),
+    Posters(Vec<Section>),
+    Collections(Vec<Collection>),
+}
+
+/// How many of each library Home shows.
+const STRIP: usize = 30;
 
 const SORTS: [(&str, &str); 4] = [
     ("title", "Title A to Z"),
@@ -35,8 +52,28 @@ enum View {
     Settings,
 }
 
+#[cfg(not(feature = "desktop"))]
 fn main() {
     dioxus::launch(app);
+}
+
+#[cfg(feature = "desktop")]
+fn main() {
+    use dioxus::desktop::tao::window::Icon;
+    use dioxus::desktop::{Config, WindowBuilder};
+    // The single F: the whole name does not fit an icon.
+    let icon = Icon::from_rgba(
+        include_bytes!("../assets/window-icon.rgba").to_vec(),
+        64,
+        64,
+    )
+    .ok();
+    let window = WindowBuilder::new()
+        .with_title(fenrir_domain::PRODUCT_NAME)
+        .with_window_icon(icon);
+    dioxus::LaunchBuilder::desktop()
+        .with_cfg(Config::new().with_window(window))
+        .launch(app);
 }
 
 fn default_server() -> String {
@@ -58,20 +95,105 @@ fn app() -> Element {
         })
     });
     let mut playing = use_signal(|| None::<Item>);
-    let last_focus = use_signal(|| 0usize);
     let view = use_signal(|| View::All);
-    let show = use_signal(|| None::<(i64, String)>);
-    // The film or episode whose page is open.
-    let opened = use_signal(|| None::<Item>);
+    let tab = use_signal(|| Tab::All);
+    let nav = Nav {
+        playing,
+        opened: use_signal(|| None::<Item>),
+        show: use_signal(|| None::<(i64, String)>),
+        last_focus: use_signal(|| 0usize),
+        pending: use_signal(|| None),
+    };
 
     rsx! {
         style { {include_str!("../assets/app.css")} }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
             (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
-            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus, view, show, opened } },
+            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, view, tab, nav } },
         }
     }
+}
+
+/// Everything the main area needs for the current view.
+async fn listing(
+    api: Api,
+    view: View,
+    tab: Tab,
+    sort: String,
+    unwatched: bool,
+    show: Show,
+    libraries: Vec<Library>,
+) -> Result<Listing, String> {
+    let one = |items| vec![Section { title: None, items }];
+    if let Some((library, name)) = show {
+        let found = api
+            .items(Some(library), &sort, unwatched, Some(&name))
+            .await?;
+        return Ok(Listing::Posters(by_season(found.items)));
+    }
+    match view {
+        View::Library(library) => Ok(match tab {
+            Tab::Collections => Listing::Collections(api.collections(library).await?),
+            Tab::Collection(name) => {
+                Listing::Posters(one(api.collection(library, &name).await?.items))
+            }
+            Tab::All => Listing::Posters(one(api
+                .items(Some(library), &sort, unwatched, None)
+                .await?
+                .items)),
+        }),
+        _ => {
+            let mut sections = vec![Section {
+                title: Some("Continue watching".into()),
+                items: api.continue_watching().await?,
+            }];
+            for library in libraries.into_iter().filter(|l| l.ready && !l.hidden) {
+                let mut found = api
+                    .items(Some(library.id), "added_desc", false, None)
+                    .await?;
+                found.items.truncate(STRIP);
+                sections.push(Section {
+                    title: Some(library.name),
+                    items: found.items,
+                });
+            }
+            sections.retain(|s| !s.items.is_empty());
+            Ok(Listing::Home(sections))
+        }
+    }
+}
+
+/// A show with several seasons has a heading before each.
+fn by_season(items: Vec<Item>) -> Vec<Section> {
+    let several = items.iter().any(|i| i.season != items[0].season);
+    let mut sections: Vec<(Option<i64>, Section)> = Vec::new();
+    for item in items {
+        if several
+            && sections
+                .last()
+                .is_none_or(|(season, _)| *season != item.season)
+            || sections.is_empty()
+        {
+            let title = several.then(|| match (&item.season_title, item.season) {
+                (Some(title), _) => title.clone(),
+                (None, Some(0)) => "Specials".to_string(),
+                (None, Some(number)) => format!("Season {number}"),
+                (None, None) => "Other".to_string(),
+            });
+            sections.push((
+                item.season,
+                Section {
+                    title,
+                    items: Vec::new(),
+                },
+            ));
+        }
+        if let Some((_, section)) = sections.last_mut() {
+            section.items.push(item);
+        }
+    }
+    sections.into_iter().map(|(_, section)| section).collect()
 }
 
 #[component]
@@ -141,27 +263,35 @@ fn Home(
     api: Api,
     is_admin: bool,
     session: Signal<Option<(Api, Session)>>,
-    playing: Signal<Option<Item>>,
-    last_focus: Signal<usize>,
     view: Signal<View>,
-    show: Signal<Show>,
-    opened: Signal<Option<Item>>,
+    tab: Signal<Tab>,
+    nav: Nav,
 ) -> Element {
     let api_signal = use_signal(|| api);
+    let mut show = nav.show;
+    let mut opened = nav.opened;
+    let mut last_focus = nav.last_focus;
     let mut sort = use_signal(|| session::load_choice("sort").unwrap_or_else(|| "title".into()));
     let mut unwatched = use_signal(|| session::load_choice("unwatched").as_deref() == Some("true"));
     let mut libraries = use_resource(move || async move { api_signal().libraries().await });
     // The view travels with its items, so one library's are never shown as another's.
     let mut items = use_resource(move || {
-        let shown = (view(), sort(), unwatched(), show());
+        let shown = (view(), tab(), sort(), unwatched(), show());
+        let known = match &*libraries.read() {
+            Some(Ok(list)) => Some(list.clone()),
+            _ => None,
+        };
         async move {
-            let library = match (&shown.3, shown.0) {
-                (Some((id, _)), _) => Some(*id),
-                (None, View::Library(id)) => Some(id),
-                _ => None,
+            // Home is built from the libraries, so it waits for them.
+            let found = match known {
+                Some(list) => {
+                    let (view, tab, sort, unwatched, show) = shown.clone();
+                    listing(api_signal(), view, tab, sort, unwatched, show, list)
+                        .await
+                        .map(Some)
+                }
+                None => Ok(None),
             };
-            let name = shown.3.as_ref().map(|(_, name)| name.as_str());
-            let found = api_signal().items(library, &shown.1, shown.2, name).await;
             (shown, found)
         }
     });
@@ -176,12 +306,10 @@ fn Home(
             }
             let scanning =
                 matches!(&*libraries.peek(), Some(Ok(l)) if l.iter().any(|l| l.scanning));
-            if scanning {
-                libraries.restart();
-            }
-            // Posters appear as they arrive, not only once everything is done.
+            // Each new list of libraries refreshes the posters too, so they
+            // appear as they arrive; one more look once it is over.
             if scanning || was_scanning {
-                items.restart();
+                libraries.restart();
             }
             was_scanning = scanning;
         }
@@ -202,30 +330,33 @@ fn Home(
         Some(Ok(list)) => list.clone(),
         _ => Vec::new(),
     };
-    let hidden: Vec<i64> = all.iter().filter(|l| l.hidden).map(|l| l.id).collect();
     let current = view();
     let chosen = match current {
         View::Library(id) => all.iter().find(|l| l.id == id).cloned(),
         _ => None,
     };
-    let in_view = move |library: i64| match current {
-        View::Library(id) => id == library,
-        _ => !hidden.contains(&library),
-    };
+    let films = chosen.as_ref().is_some_and(|l| l.media == "movies");
     let mut open = move |next: View| {
         show.set(None);
         opened.set(None);
+        tab.set(Tab::All);
         last_focus.set(0);
         view.set(next);
     };
     let page_of = |v: View| if current == v { "page" } else { "false" };
+    let changed = move |_| {
+        libraries.restart();
+        items.restart();
+    };
 
     rsx! {
         main { class: "home",
             aside { class: "sidebar",
-                h1 { brand::Wordmark {} }
+                // The name is the way home.
+                h1 {
+                    button { class: "logo", "aria-label": "Home", "aria-current": page_of(View::All), onclick: move |_| open(View::All), brand::Wordmark {} }
+                }
                 nav { "aria-label": "Libraries",
-                    button { "aria-current": page_of(View::All), onclick: move |_| open(View::All), "Home" }
                     for library in all.iter().filter(|l| l.ready && !l.hidden).cloned() {
                         button {
                             key: "{library.id}",
@@ -246,241 +377,178 @@ fn Home(
                     "Sign out"
                 }
             }
-                section {
-                    if current == View::Settings {
-                        settings::Settings {
-                            api: api_signal(),
-                            is_admin,
-                            libraries: all.clone(),
-                            on_change: move |_| {
-                                libraries.restart();
-                                items.restart();
-                                            },
-                        }
-                    } else if let Some(item) = opened() {
-                        div {
-                            onkeydown: move |e: KeyboardEvent| {
-                                if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
-                                    e.prevent_default();
-                                    opened.set(None);
-                                }
-                            },
-                            button { onclick: move |_| opened.set(None), "Back" }
-                            {rsx! { page::Info {
-                                key: "{item.id}",
+            section {
+                if current == View::Settings {
+                    settings::Settings {
+                        api: api_signal(),
+                        is_admin,
+                        libraries: all.clone(),
+                        on_change: changed,
+                    }
+                } else if let Some(item) = opened() {
+                    div {
+                        onkeydown: move |e: KeyboardEvent| {
+                            if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
+                                e.prevent_default();
+                                opened.set(None);
+                            }
+                        },
+                        button { onclick: move |_| opened.set(None), "Back" }
+                        {rsx! { div { key: "{item.id}",
+                            page::Info {
                                 api: api_signal(),
                                 target: Target { item: Some(item.id), library: None, series: None },
                                 item: Some(item.clone()),
                                 is_admin,
-                                playing,
-                                on_change: move |_| items.restart(),
-                            } }}
-                        }
-                    } else {
-                        if let Some((library, name)) = show() {
-                            button {
-                                onclick: move |_| {
-                                    last_focus.set(0);
-                                    show.set(None);
-                                },
-                                "Back"
+                                nav,
+                                on_change: changed,
                             }
-                            {rsx! { page::Info {
-                                key: "{library}/{name}",
+                            page::Similar {
                                 api: api_signal(),
-                                target: Target { item: None, library: Some(library), series: Some(name) },
+                                target: Target { item: Some(item.id), library: None, series: None },
+                                nav,
+                            }
+                        } }}
+                    }
+                } else {
+                    if let Some((library, name)) = show() {
+                        button {
+                            onclick: move |_| {
+                                last_focus.set(0);
+                                show.set(None);
+                            },
+                            "Back"
+                        }
+                        {rsx! { div { key: "{library}/{name}",
+                            page::Info {
+                                api: api_signal(),
+                                target: Target { item: None, library: Some(library), series: Some(name.clone()) },
                                 item: None,
                                 is_admin,
-                                playing,
-                                on_change: move |_| items.restart(),
-                            } }}
-                        }
+                                nav,
+                                on_change: changed,
+                            }
+                        } }}
+                    }
+                    if show().is_some() || current != View::All {
                         div { class: "row toolbar",
                             h2 {
                                 match (show(), &chosen) {
                                     (Some(_), _) => "Episodes".to_string(),
                                     (None, Some(library)) => library.name.clone(),
-                                    (None, None) => "Home".to_string(),
+                                    (None, None) => String::new(),
                                 }
                             }
-                            select {
-                                "aria-label": "Sort by",
-                                onchange: move |e| {
-                                    session::save_choice("sort", &e.value());
-                                    // No tile takes focus away from this control.
-                                    last_focus.set(usize::MAX);
-                                    sort.set(e.value());
-                                },
-                                for (value, label) in SORTS {
-                                    option { value, selected: sort() == value, "{label}" }
+                            if films && show().is_none() {
+                                div { class: "tabs", role: "group", "aria-label": "Show",
+                                    button {
+                                        "aria-pressed": "{tab() == Tab::All}",
+                                        onclick: move |_| {
+                                            last_focus.set(page::NO_TILE);
+                                            tab.set(Tab::All);
+                                        },
+                                        "All films"
+                                    }
+                                    button {
+                                        "aria-pressed": "{tab() != Tab::All}",
+                                        onclick: move |_| {
+                                            last_focus.set(page::NO_TILE);
+                                            tab.set(Tab::Collections);
+                                        },
+                                        "Collections"
+                                    }
                                 }
                             }
-                            label {
-                                input {
-                                    r#type: "checkbox",
-                                    checked: unwatched(),
+                            if tab() == Tab::All {
+                                select {
+                                    "aria-label": "Sort by",
                                     onchange: move |e| {
-                                        session::save_choice("unwatched", &e.checked().to_string());
-                                        last_focus.set(usize::MAX);
-                                        unwatched.set(e.checked());
+                                        session::save_choice("sort", &e.value());
+                                        // No tile takes focus away from this control.
+                                        last_focus.set(page::NO_TILE);
+                                        sort.set(e.value());
                                     },
-                                }
-                                " Unwatched only"
-                            }
-                        }
-                        match &*items.read() {
-                            Some((shown, Ok(page))) if *shown == (current, sort(), unwatched(), show()) => {
-                                let list: Vec<Item> = page.items.iter().filter(|i| in_view(i.library_id)).cloned().collect();
-                                let no_folder = is_admin && !all.is_empty() && !all.iter().any(|l| l.ready);
-                                rsx! {
-                                    if no_folder {
-                                        p { "Choose a folder for a library to get started." }
-                                        button { onclick: move |_| open(View::Settings), "Open Settings" }
-                                    } else if list.is_empty() && unwatched() {
-                                        p { "Nothing unwatched here." }
-                                    } else if list.is_empty() {
-                                        p { "No media yet." }
-                                    } else {
-                                        Grid { api: api_signal(), items: list, playing, last_focus, show, opened }
+                                    for (value, label) in SORTS {
+                                        option { value, selected: sort() == value, "{label}" }
                                     }
                                 }
+                                label {
+                                    input {
+                                        r#type: "checkbox",
+                                        checked: unwatched(),
+                                        onchange: move |e| {
+                                            session::save_choice("unwatched", &e.checked().to_string());
+                                            last_focus.set(page::NO_TILE);
+                                            unwatched.set(e.checked());
+                                        },
+                                    }
+                                    " Unwatched only"
+                                }
                             }
-                            Some((shown, Err(e))) if shown.0 == current => rsx! { p { class: "error", "{e}" } },
-                            _ => rsx! { p { "Loading…" } },
                         }
                     }
-                }
-        }
-    }
-}
-
-#[component]
-fn Grid(
-    api: Api,
-    items: Vec<Item>,
-    playing: Signal<Option<Item>>,
-    last_focus: Signal<usize>,
-    show: Signal<Show>,
-    opened: Signal<Option<Item>>,
-) -> Element {
-    let mut tiles: Tiles = use_signal(BTreeMap::new);
-
-    // Arrow keys behave like a television remote.
-    let onkeydown = move |event: KeyboardEvent| async move {
-        let direction = match event.key() {
-            Key::ArrowUp => Direction::Up,
-            Key::ArrowDown => Direction::Down,
-            Key::ArrowLeft => Direction::Left,
-            Key::ArrowRight => Direction::Right,
-            _ => return,
-        };
-        event.prevent_default();
-        let mounted: Vec<(usize, Rc<MountedData>)> =
-            tiles.peek().iter().map(|(k, v)| (*k, v.clone())).collect();
-        let mut rects = Vec::new();
-        for (_, tile) in &mounted {
-            let Ok(r) = tile.get_client_rect().await else {
-                return;
-            };
-            rects.push(Rect {
-                x: r.origin.x,
-                y: r.origin.y,
-                width: r.size.width,
-                height: r.size.height,
-            });
-        }
-        let current = mounted
-            .iter()
-            .position(|(k, _)| k == &*last_focus.peek())
-            .unwrap_or(0);
-        if let Some(next) = focus::next(&rects, current, direction) {
-            let _ = mounted[next].1.set_focus(true).await;
-        }
-    };
-
-    // A show with several seasons has a heading before each.
-    let seasons = show().is_some() && items.iter().any(|i| i.season != items[0].season);
-    let headings: Vec<Option<String>> = items
-        .iter()
-        .enumerate()
-        .map(|(at, item)| {
-            let first = at == 0 || items[at - 1].season != item.season;
-            (seasons && first).then(|| match (&item.season_title, item.season) {
-                (Some(title), _) => title.clone(),
-                (None, Some(0)) => "Specials".to_string(),
-                (None, Some(number)) => format!("Season {number}"),
-                (None, None) => "Other".to_string(),
-            })
-        })
-        .collect();
-
-    rsx! {
-        div { class: if show().is_some() { "grid wide" } else { "grid" }, onkeydown,
-            for (index, (item, heading)) in items.into_iter().zip(headings).enumerate() {
-                // One keyed wrapper, which takes no part in the layout.
-                div { key: "{item.id}", class: "contents",
-                    if let Some(heading) = heading {
-                        h3 { class: "season", "{heading}" }
+                    if let Tab::Collection(name) = tab() {
+                        h3 { "{name}" }
                     }
-                    div { class: "cell",
-                        button {
-                            class: "tile",
-                            onmounted: move |event| async move {
-                                tiles.write().insert(index, event.data());
-                                // Returning to the grid restores the same tile.
-                                if index == *last_focus.peek() {
-                                    let _ = event.data().set_focus(true).await;
-                                }
-                            },
-                            onfocus: move |_| last_focus.set(index),
-                            onclick: {
-                                let item = item.clone();
-                                move |_| {
-                                    last_focus.set(index);
-                                    match item.series.clone() {
-                                        Some(series) if item.episodes > 0 => {
-                                            last_focus.set(0);
-                                            show.set(Some((item.library_id, series)));
+                    match &*items.read() {
+                        Some((shown, Ok(Some(found)))) if *shown == (current, tab(), sort(), unwatched(), show()) => {
+                            let no_folder = is_admin && !all.is_empty() && !all.iter().any(|l| l.ready);
+                            match found.clone() {
+                                _ if no_folder => rsx! {
+                                    p { "Choose a folder for a library to get started." }
+                                    button { onclick: move |_| open(View::Settings), "Open Settings" }
+                                },
+                                Listing::Collections(list) if list.is_empty() => rsx! {
+                                    p { "No collections yet. One appears when you have two films from the same series." }
+                                },
+                                Listing::Collections(list) => rsx! {
+                                    div { class: "grid",
+                                        for collection in list {
+                                            div { key: "{collection.name}", class: "cell",
+                                                button {
+                                                    class: "card",
+                                                    onclick: {
+                                                        let name = collection.name.clone();
+                                                        move |_| {
+                                                            last_focus.set(0);
+                                                            tab.set(Tab::Collection(name.clone()));
+                                                        }
+                                                    },
+                                                    if let Some(poster) = &collection.poster {
+                                                        img { src: api_signal().artwork(poster), alt: "", loading: "lazy" }
+                                                    }
+                                                    span { class: "caption",
+                                                        strong { "{collection.name}" }
+                                                        small { "{collection.films} films" }
+                                                    }
+                                                }
+                                            }
                                         }
-                                        _ => opened.set(Some(item.clone())),
-                                    }
-                                }
-                            },
-                            if let Some(poster) = &item.poster {
-                                img { src: api.artwork(poster), alt: "", loading: "lazy" }
-                            }
-                            span { class: "caption",
-                                strong { {page::label(&item.title, item.season, item.episode)} }
-                                if item.episodes > 0 {
-                                    small { if item.episodes == 1 { "1 episode" } else { "{item.episodes} episodes" } }
-                                } else if let Some(year) = item.year {
-                                    small { "{year}" }
-                                }
-                                if item.episodes == 0 && !item.watched && item.position_ms > 0 {
-                                    em { "In progress" }
-                                }
-                            }
-                            // Top corner, as in Plex: episodes left to watch, or a tick.
-                            if item.episodes > 0 && item.unwatched > 0 {
-                                span { class: "badge", title: "Unwatched episodes", "{item.unwatched}" }
-                            } else if item.episodes > 0 || item.watched {
-                                span { class: "badge tick", role: "img", "aria-label": "Watched", "✓" }
-                            }
-                        }
-                        if item.episodes == 0 {
-                            button {
-                                class: "quick",
-                                "aria-label": "Play {item.title}",
-                                onclick: {
-                                    let item = item.clone();
-                                    move |_| {
-                                        last_focus.set(index);
-                                        playing.set(Some(item.clone()));
                                     }
                                 },
-                                "▶"
+                                Listing::Posters(sections) if sections.iter().all(|s| s.items.is_empty()) => rsx! {
+                                    p { if unwatched() { "Nothing unwatched here." } else { "No media yet." } }
+                                },
+                                Listing::Home(sections) if sections.is_empty() => rsx! { p { "No media yet." } },
+                                Listing::Home(sections) => rsx! {
+                                    Shelves { api: api_signal(), sections, strips: true, wide: false, is_admin, nav, on_change: changed }
+                                },
+                                Listing::Posters(sections) => rsx! {
+                                    Shelves { api: api_signal(), sections, strips: false, wide: show().is_some(), is_admin, nav, on_change: changed }
+                                },
                             }
                         }
+                        Some((shown, Err(e))) if shown.0 == current => rsx! { p { class: "error", "{e}" } },
+                        _ => rsx! { p { "Loading…" } },
+                    }
+                    if let Some((library, name)) = show() {
+                        {rsx! { div { key: "{library}/{name}",
+                            page::Similar {
+                                api: api_signal(),
+                                target: Target { item: None, library: Some(library), series: Some(name) },
+                                nav,
+                            }
+                        } }}
                     }
                 }
             }

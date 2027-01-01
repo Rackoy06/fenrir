@@ -67,7 +67,7 @@ jobs:
       - name: Browse and play against the container
         working-directory: tests/e2e
         run: |
-          MEDIA=/media/library CONVERT=/media/convert ANIME=/media/anime SHOKO=http://host.docker.internal:8948/shoko node run.js
+          MEDIA=/media/library CONVERT=/media/convert FILMS=/media/films ANIME=/media/anime SHOKO=http://host.docker.internal:8948/shoko node run.js
       - name: State survives a restart
         run: |
           docker compose -f deploy/compose.yaml restart

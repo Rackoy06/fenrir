@@ -44,6 +44,8 @@ pub struct Found {
     /// Also only by id: genres, and TMDB's ids of similar things.
     pub genres: Vec<String>,
     pub similar: Vec<i64>,
+    /// The film series it belongs to, and that series' poster.
+    pub collection: Option<(String, Option<String>)>,
 }
 
 /// How many of the cast are kept.
@@ -134,6 +136,10 @@ fn found(value: &Value) -> Option<Found> {
             .flatten()
             .filter_map(|r| r["id"].as_i64())
             .collect(),
+        collection: value["belongs_to_collection"]["name"].as_str().map(|name| {
+            let poster = value["belongs_to_collection"]["poster_path"].as_str();
+            (name.to_owned(), poster.and_then(image_name))
+        }),
     })
 }
 

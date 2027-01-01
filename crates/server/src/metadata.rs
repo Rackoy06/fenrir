@@ -166,7 +166,7 @@ async fn fetch_films(app: &Shared, client: &Client, library: i64) -> Result<(), 
         .prepare(
             "SELECT i.id, m.tmdb_id FROM items i JOIN item_meta m ON m.item_id = i.id
              WHERE i.library_id = ?1 AND m.source IS NULL AND m.tmdb_id IS NOT NULL
-               AND m.genres IS NULL",
+               AND (m.genres IS NULL OR m.collection IS NULL)",
         )
         .and_then(|mut s| {
             s.query_map([library], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -178,8 +178,17 @@ async fn fetch_films(app: &Shared, client: &Client, library: i64) -> Result<(), 
             continue;
         };
         let _ = app.db().execute(
-            "UPDATE item_meta SET genres = ?2, similar = ?3 WHERE item_id = ?1",
-            params![item, genres(found.as_ref()), similar_ids(found.as_ref())],
+            "UPDATE item_meta SET genres = ?2, similar = ?3, collection = ?4,
+                 collection_poster = ?5 WHERE item_id = ?1",
+            params![
+                item,
+                genres(found.as_ref()),
+                similar_ids(found.as_ref()),
+                collection(found.as_ref()),
+                found
+                    .as_ref()
+                    .and_then(|f| f.collection.as_ref()?.1.as_ref())
+            ],
         );
     }
     Ok(())
@@ -284,12 +293,13 @@ fn store_item(
 ) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO item_meta (item_id, tmdb_id, title, year, overview, poster, season, episode,
-             rating, cast_json, genres, similar)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, ?13)
+             rating, cast_json, genres, similar, collection, collection_poster)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, ?13, ?14, ?15)
          ON CONFLICT (item_id) DO UPDATE SET tmdb_id = excluded.tmdb_id, title = excluded.title,
              year = excluded.year, overview = excluded.overview, poster = excluded.poster,
              season = excluded.season, episode = excluded.episode, rating = excluded.rating,
              cast_json = excluded.cast_json, genres = excluded.genres, similar = excluded.similar,
+             collection = excluded.collection, collection_poster = excluded.collection_poster,
              edited = 0
          WHERE ?9 OR (item_meta.tmdb_id IS NULL AND item_meta.title IS NULL)",
         params![
@@ -306,6 +316,8 @@ fn store_item(
             found.map(cast_json),
             genres(found),
             similar_ids(found),
+            collection(found),
+            found.and_then(|f| f.collection.as_ref()?.1.as_ref()),
         ],
     )?;
     Ok(())
@@ -321,6 +333,11 @@ fn similar_ids(found: Option<&Found>) -> Option<String> {
         let ids: Vec<String> = f.similar.iter().map(i64::to_string).collect();
         ids.join(",")
     })
+}
+
+/// Empty when it belongs to none, so it is not asked again.
+fn collection(found: Option<&Found>) -> Option<&str> {
+    found.map(|f| f.collection.as_ref().map_or("", |c| c.0.as_str()))
 }
 
 fn split(list: Option<String>) -> Vec<String> {
@@ -935,7 +952,7 @@ async fn artwork(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> R
     }
     let known: bool = app.db().query_row(
         // Cast photos are named inside the stored list.
-        "SELECT EXISTS (SELECT 1 FROM item_meta WHERE poster = ?1
+        "SELECT EXISTS (SELECT 1 FROM item_meta WHERE poster = ?1 OR collection_poster = ?1
                  OR instr(cast_json, '\"' || ?1 || '\"') > 0)
              OR EXISTS (SELECT 1 FROM show_meta WHERE poster = ?1
                  OR instr(cast_json, '\"' || ?1 || '\"') > 0)",

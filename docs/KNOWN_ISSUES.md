@@ -21,6 +21,9 @@
   requests per series. Watched status is not sent either way. A file covering
   several episodes is listed once. Missing episodes are not shown. Shoko's
   address is used over plain HTTP unless you type `https://`.
+- Recommended and Collections list only what is in your library, so both stay
+  empty until it holds related titles. Shoko anime has no collections.
+- The Windows program file itself has no icon yet, only its window.
 - The first automatic match can be wrong; use **Change match** on its page.
 - Refresh and Change match on a show replace edits made to its episodes.
 - Renaming a show's folder loses its match and edits.
