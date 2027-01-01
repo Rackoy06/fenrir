@@ -14,8 +14,13 @@
   `/config/transcode`, until you leave the player.
 - Native playback engines (libmpv, Media3, AVPlayer) not started.
 - No filesystem-triggered scans.
-- Anime is matched on TMDB like other TV, which is often wrong about its seasons
-  and numbering. Shoko is not built. Episodes need `S01E02` or `1x02` in the name.
+- Without Shoko, anime is matched on TMDB like other TV, which is often wrong
+  about its seasons and numbering. Episodes need `S01E02` or `1x02` in the name.
+- Shoko: never run against a real server yet (written for Shoko 6). It is read
+  after each scan, not when Shoko changes. A large collection takes several
+  requests per series. Watched status is not sent either way. A file covering
+  several episodes is listed once. Missing episodes are not shown. Shoko's
+  address is used over plain HTTP unless you type `https://`.
 - The first automatic match can be wrong; use **Change match** on its page.
 - Refresh and Change match on a show replace edits made to its episodes.
 - Renaming a show's folder loses its match and edits.

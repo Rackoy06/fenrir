@@ -17,6 +17,7 @@ in its target setting. Anything not listed is not started.
 | Posters, titles, descriptions, ratings and cast from TMDB (films, shows, episodes) | Verified against a stand-in TMDB; not yet with a real library |
 | Media page with Play/Resume, mark watched, edit, refresh and change match | Verified (end-to-end; change match by API test) |
 | Watched tick and unwatched-episode count on posters, quick play button | Verified (end-to-end) |
+| Link an anime library to Shoko: groups as shows, series as seasons, its titles, artwork and cast | Verified against a stand-in Shoko; not yet against a real one |
 | Own TMDB key in Settings | Verified (API tests) |
 | Sort by title or date added, unwatched-only filter | Verified (API and end-to-end tests) |
 | Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
@@ -25,7 +26,6 @@ in its target setting. Anything not listed is not started.
 | Per-user watched state, resume position, unwatched counts | Verified (API); UI verified for progress badge |
 | Browser player: sign in, add library, browse, play, keyboard navigation | Verified in headless Edge |
 | Windows client against the same server | Verified on this PC, debug build, no installer |
-| Shoko grouping rules | Verified as pure functions only; no Shoko connection |
 | Track preference matching, playback method decision | Verified as pure functions only; not wired to server or player |
 | Docker image and Compose | Verified in CI (Linux x86-64): build, browse, play, restart, read-only media; not yet run on a NAS |
 | Installable web app, remembered sign-in, phone layout | Verified in Chromium; no Apple device yet |

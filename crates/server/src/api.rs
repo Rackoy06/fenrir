@@ -1,6 +1,6 @@
 //! HTTP routes. Every handler that exposes media checks the caller's library access.
 
-use crate::{auth, metadata, play, scan, tmdb};
+use crate::{auth, metadata, play, scan, shoko, tmdb};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
@@ -231,6 +231,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/play/{id}", axum::routing::delete(stop_playing))
         .route("/api/hls/{id}/{file}", get(hls))
         .merge(metadata::routes())
+        .merge(shoko::routes())
         .with_state(app);
     let router = match web_dir {
         Some(dir) => router.fallback_service(ServeDir::new(dir)),
@@ -912,7 +913,7 @@ const ITEMS: &str = "FROM items i
     LEFT JOIN watched w ON w.item_id = i.id AND w.user_id = ?1
     LEFT JOIN resume r ON r.edition_id = ei.edition_id AND r.user_id = ?1
     LEFT JOIN item_meta m ON m.item_id = i.id
-    LEFT JOIN show_meta s ON s.library_id = i.library_id AND s.series = i.series
+    LEFT JOIN show_meta s ON s.library_id = i.library_id AND s.series = COALESCE(m.show, i.series)
     WHERE EXISTS (SELECT 1 FROM files f WHERE f.edition_id = ei.edition_id AND f.present)";
 
 #[derive(Deserialize)]
@@ -946,10 +947,10 @@ async fn items(
     };
     // Only TV and anime folders are shows; a film's folder is just a folder.
     const SHOW: &str = "(CASE WHEN (SELECT media FROM libraries WHERE id = i.library_id)
-        IN ('tv', 'anime') THEN i.series END)";
+        IN ('tv', 'anime') THEN COALESCE(m.show, i.series) END)";
     let from = format!(
         "{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)
-         AND (?3 IS NULL OR i.series = ?3){unwatched}"
+         AND (?3 IS NULL OR COALESCE(m.show, i.series) = ?3){unwatched}"
     );
     let grouped = query.group && query.series.is_none();
     let key = if grouped {
@@ -987,7 +988,7 @@ async fn items(
             "COUNT(DISTINCT CASE WHEN COALESCE(w.watched, 0) = 0 THEN i.id END)".to_string(),
             format!(
                 "CASE WHEN {SHOW} IS NULL THEN m.poster ELSE s.poster END,
-                 CASE WHEN {SHOW} IS NULL THEN m.year ELSE s.year END, NULL, NULL"
+                 CASE WHEN {SHOW} IS NULL THEN m.year ELSE s.year END, NULL, NULL, NULL"
             ),
         )
     } else {
@@ -995,7 +996,7 @@ async fn items(
             "COALESCE(m.title, i.title)".to_string(),
             "0".to_string(),
             "0".to_string(),
-            "m.poster, m.year, m.season, m.episode".to_string(),
+            "m.poster, m.year, m.season, m.episode, m.season_title".to_string(),
         )
     };
     let sql = format!(
@@ -1027,6 +1028,7 @@ async fn items(
                     year: r.get(9)?,
                     season: r.get(10)?,
                     episode: r.get(11)?,
+                    season_title: r.get(12)?,
                 })
             },
         )?

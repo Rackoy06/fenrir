@@ -217,6 +217,27 @@ impl Api {
         self.change(Method::PUT, path, Some(&OwnKey { key })).await
     }
 
+    pub async fn shoko(&self, library: i64) -> Result<ShokoStatus, String> {
+        let path = format!("/api/libraries/{library}/shoko");
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn link_shoko(&self, library: i64, link: &ShokoLink) -> Result<(), String> {
+        let path = format!("/api/libraries/{library}/shoko");
+        self.change(Method::PUT, path, Some(link)).await
+    }
+
+    pub async fn shoko_groups(&self, library: i64, groups: bool) -> Result<(), String> {
+        let path = format!("/api/libraries/{library}/shoko/groups");
+        self.change(Method::PUT, path, Some(&ShokoGroups { groups }))
+            .await
+    }
+
+    pub async fn unlink_shoko(&self, library: i64) -> Result<(), String> {
+        let path = format!("/api/libraries/{library}/shoko");
+        self.change(Method::DELETE, path, None::<&()>).await
+    }
+
     pub async fn save_progress(&self, item: i64, progress: &Progress) -> Result<(), String> {
         self.send(
             Method::PUT,

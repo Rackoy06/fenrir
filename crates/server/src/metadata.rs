@@ -2,6 +2,7 @@
 //! match or text chosen by the administrator survives every later scan.
 
 use crate::api::{Admin, Failure, NOT_FOUND, Reply, Shared, User, require_item};
+use crate::shoko;
 use crate::tmdb::{self, Client, Error, Found, Kind};
 use axum::extract::{Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
@@ -69,10 +70,18 @@ pub fn fetch_in_background(app: &Shared, library: i64) {
     });
 }
 
-/// Fills whatever is missing in one library.
+/// Fills whatever is missing in one library. A library linked to Shoko is
+/// brought up to date from it first; TMDB covers what Shoko does not know.
 pub async fn fetch_library(app: &Shared, library: i64) {
     let _one_at_a_time = app.fetching.lock().await;
     let media = library_media(&app.db(), library).unwrap_or_default();
+    let link = shoko::linked(&app.db(), library).unwrap_or_default();
+    if let Some(link) = link
+        && let Err(why) = shoko::sync(app, library, link).await
+    {
+        eprintln!("Shoko for library {library}: {why}");
+        return;
+    }
     let Ok(client) = client(app) else { return };
     let result = match media.as_deref() {
         Some("movies") => fetch_films(app, &client, library).await,
@@ -127,6 +136,7 @@ async fn fetch_shows(app: &Shared, client: &Client, library: i64) -> Result<(), 
         .db()
         .prepare(
             "SELECT DISTINCT series FROM items WHERE library_id = ?1 AND series IS NOT NULL
+             AND id NOT IN (SELECT item_id FROM item_meta WHERE source = 'shoko')
              AND series NOT IN (SELECT series FROM show_meta WHERE library_id = ?1)",
         )
         .and_then(|mut s| s.query_map([library], |r| r.get(0))?.collect())
@@ -153,6 +163,7 @@ async fn fetch_episodes(
              JOIN show_meta s ON s.library_id = i.library_id AND s.series = i.series
              LEFT JOIN item_meta m ON m.item_id = i.id
              WHERE i.library_id = ?1 AND s.tmdb_id IS NOT NULL AND (?2 IS NULL OR i.series = ?2)
+               AND m.source IS NULL
                AND (m.item_id IS NULL OR (m.tmdb_id IS NULL AND m.title IS NULL))
              ORDER BY s.tmdb_id",
         )
@@ -196,7 +207,7 @@ fn store_item(
          ON CONFLICT (item_id) DO UPDATE SET tmdb_id = excluded.tmdb_id, title = excluded.title,
              year = excluded.year, overview = excluded.overview, poster = excluded.poster,
              season = excluded.season, episode = excluded.episode, rating = excluded.rating,
-             cast_json = excluded.cast_json
+             cast_json = excluded.cast_json, edited = 0
          WHERE ?9 OR (item_meta.tmdb_id IS NULL AND item_meta.title IS NULL)",
         params![
             item,
@@ -232,7 +243,7 @@ fn store_show(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9, ?10)
          ON CONFLICT (library_id, series) DO UPDATE SET tmdb_id = excluded.tmdb_id,
              title = excluded.title, year = excluded.year, overview = excluded.overview,
-             poster = excluded.poster, rating = excluded.rating, cast_json = excluded.cast_json
+             poster = excluded.poster, rating = excluded.rating, cast_json = excluded.cast_json, edited = 0
          WHERE ?8",
         params![
             library,
@@ -289,8 +300,9 @@ fn subject(db: &Connection, user: &User, target: &Target) -> Reply<Subject> {
     if let Some(item) = target.item {
         require_item(db, user, item)?;
         let (library, file, series, media): (i64, String, Option<String>, String) = db.query_row(
-            "SELECT i.library_id, i.title, i.series, l.media FROM items i
-             JOIN libraries l ON l.id = i.library_id WHERE i.id = ?1",
+            "SELECT i.library_id, i.title, COALESCE(m.show, i.series), l.media FROM items i
+             JOIN libraries l ON l.id = i.library_id
+             LEFT JOIN item_meta m ON m.item_id = i.id WHERE i.id = ?1",
             [item],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
         )?;
@@ -309,7 +321,8 @@ fn subject(db: &Connection, user: &User, target: &Target) -> Reply<Subject> {
         return Err(NOT_FOUND);
     };
     let visible: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM items i WHERE i.library_id = ?2 AND i.series = ?3 AND
+        "SELECT EXISTS (SELECT 1 FROM items i LEFT JOIN item_meta m ON m.item_id = i.id
+           WHERE i.library_id = ?2 AND COALESCE(m.show, i.series) = ?3 AND
            (EXISTS (SELECT 1 FROM users WHERE id = ?1 AND is_admin)
             OR i.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1)))",
         params![user.id, library, series],
@@ -379,13 +392,22 @@ async fn details(
     let db = app.db();
     let subject = subject(&db, &user, &target)?;
     let mut stored = stored(&db, &subject)?;
+    let mut show = None;
     if let Subject::Episode {
         library, series, ..
     } = &subject
     {
         let (library, series) = (*library, series.clone());
-        stored.cast = self::stored(&db, &Subject::Show { library, series })?.cast;
+        let name = series.clone();
+        let of_show = self::stored(&db, &Subject::Show { library, series })?;
+        stored.cast = of_show.cast;
+        show = Some(of_show.title.unwrap_or(name));
     }
+    let shoko = match &subject {
+        Subject::Show { series, .. } => series.starts_with("shoko:"),
+        Subject::Episode { item, .. } => from_shoko(&db, *item)?,
+        _ => false,
+    };
     let (position_ms, watched) = match target.item {
         Some(item) => db.query_row(
             "SELECT
@@ -416,7 +438,17 @@ async fn details(
         cast: stored.cast,
         position_ms,
         watched,
+        show,
+        shoko,
     }))
+}
+
+fn from_shoko(db: &Connection, item: i64) -> rusqlite::Result<bool> {
+    db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM item_meta WHERE item_id = ?1 AND source = 'shoko')",
+        [item],
+        |r| r.get(0),
+    )
 }
 
 /// The administrator's own wording.
@@ -435,18 +467,19 @@ async fn edit(
     let db = app.db();
     match subject(&db, &user, &target)? {
         Subject::Show { library, series } => db.execute(
-            "INSERT INTO show_meta (library_id, series, title, year, overview)
-             VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO show_meta (library_id, series, title, year, overview, edited)
+             VALUES (?1, ?2, ?3, ?4, ?5, 1)
              ON CONFLICT (library_id, series) DO UPDATE SET title = excluded.title,
-                 year = excluded.year, overview = excluded.overview",
+                 year = excluded.year, overview = excluded.overview, edited = 1",
             params![library, series, title, body.year, body.overview],
         )?,
         Subject::Film { item, .. }
         | Subject::Episode { item, .. }
         | Subject::Other { item, .. } => db.execute(
-            "INSERT INTO item_meta (item_id, title, year, overview) VALUES (?1, ?2, ?3, ?4)
+            "INSERT INTO item_meta (item_id, title, year, overview, edited)
+             VALUES (?1, ?2, ?3, ?4, 1)
              ON CONFLICT (item_id) DO UPDATE SET title = excluded.title, year = excluded.year,
-                 overview = excluded.overview",
+                 overview = excluded.overview, edited = 1",
             params![item, title, body.year, body.overview],
         )?,
     };
@@ -492,6 +525,34 @@ async fn refresh(
     _: Admin,
     Query(target): Query<Target>,
 ) -> Reply<StatusCode> {
+    let library = {
+        let db = app.db();
+        match subject(&db, &user, &target)? {
+            Subject::Show { library, series } if series.starts_with("shoko:") => {
+                Some((library, None))
+            }
+            Subject::Episode { item, library, .. } if from_shoko(&db, item)? => {
+                Some((library, Some(item)))
+            }
+            _ => None,
+        }
+    };
+    if let Some((library, item)) = library {
+        // Asking for a refresh gives up the edits made here.
+        app.db()
+            .execute("UPDATE item_meta SET edited = 0 WHERE item_id = ?1", [item])?;
+        if item.is_none() {
+            app.db().execute(
+                "UPDATE show_meta SET edited = 0 WHERE library_id = ?1 AND series = ?2",
+                params![library, target.series],
+            )?;
+        }
+        let link = shoko::linked(&app.db(), library)?.ok_or(NOT_FOUND)?;
+        shoko::sync(&app, library, link)
+            .await
+            .map_err(|why| Failure(StatusCode::BAD_GATEWAY, why))?;
+        return Ok(StatusCode::NO_CONTENT);
+    }
     let (subject, current) = {
         let db = app.db();
         let subject = subject(&db, &user, &target)?;
@@ -650,7 +711,11 @@ async fn artwork(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> R
     let bytes = match tokio::fs::read(&path).await {
         Ok(bytes) => bytes,
         Err(_) => {
-            let bytes = client(&app)?.image(&name).await?;
+            let bytes = if name.starts_with("shoko") {
+                shoko::image(&app, &name).await.ok_or(NOT_FOUND)?
+            } else {
+                client(&app)?.image(&name).await?
+            };
             // Written aside first, so a half-written file is never served.
             let part = app
                 .artwork_dir
@@ -666,7 +731,8 @@ async fn artwork(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> R
             bytes
         }
     };
-    let kind = if name.ends_with(".png") {
+    // Shoko's images are named .jpg whatever they are.
+    let kind = if bytes.starts_with(b"\x89PNG") {
         "image/png"
     } else {
         "image/jpeg"

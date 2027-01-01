@@ -1,5 +1,8 @@
-// Stands in for TMDB so the test needs no key and no internet: node fake-tmdb.js
+// Stands in for TMDB and Shoko so the test needs no keys and no internet:
+//   node fake-tmdb.js <anime folder made by media.js>
 const http = require("http");
+const fs = require("fs"), path = require("path");
+const anime = process.argv[2];
 
 // A 1x1 grey PNG.
 const png = Buffer.from(
@@ -22,11 +25,52 @@ const episodes = ["First", "Second", "Third"].map((name, i) => ({
   overview: `The ${name.toLowerCase()} episode.`,
 }));
 
+// Shoko, under /shoko: one group of two series.
+const series = (id, name, date) => ({
+  IDs: { ID: id, TopLevelGroup: 5 },
+  Name: name,
+  Description: `About ${name}.`,
+  AniDB: { AirDate: date },
+  Images: { Posters: [] },
+});
+const first = series(1, "Comet", "2016-04-01");
+const second = series(2, "Comet II", "2018-04-01");
+const episode = (id, name) => ({
+  List: [{ IDs: { ID: id }, Name: name, AniDB: { Type: "Episode", EpisodeNumber: 1 } }],
+});
+const files = () => ({
+  Total: 2,
+  List: ["Comet A/Comet 01.webm", "Comet B/Comet II 01.webm"].map((name, i) => ({
+    ID: i + 1,
+    Size: fs.statSync(path.join(anime, name)).size,
+    Locations: [{ RelativePath: name }],
+    SeriesIDs: [{ SeriesID: { ID: i + 1 }, EpisodeIDs: [{ ID: 11 + i }] }],
+  })),
+});
+const shoko = {
+  "/api/auth": () => ({ apikey: "test" }),
+  "/api/v3/File": files,
+  "/api/v3/Series/1": () => first,
+  "/api/v3/Series/2": () => second,
+  "/api/v3/Series/1/Episode": () => episode(11, "Launch"),
+  "/api/v3/Series/2/Episode": () => episode(12, "Orbit"),
+  "/api/v3/Series/1/Cast": () => [],
+  "/api/v3/Series/2/Cast": () => [],
+  "/api/v3/Group/5": () => ({ IDs: { ID: 5, MainSeries: 1 }, Name: "Comet Saga" }),
+  "/api/v3/Group/5/Series": () => [first, second],
+};
+
 http
   .createServer((request, response) => {
     const url = new URL(request.url, "http://fake");
     if (url.pathname.startsWith("/t/p/")) {
       response.writeHead(200, { "content-type": "image/png" }).end(png);
+      return;
+    }
+    if (url.pathname.startsWith("/shoko/")) {
+      const reply = shoko[url.pathname.slice("/shoko".length)];
+      response.writeHead(reply ? 200 : 404, { "content-type": "application/json" });
+      response.end(JSON.stringify(reply ? reply() : {}));
       return;
     }
     const replies = {

@@ -15,7 +15,7 @@ if command -v "${FENRIR_FFMPEG:-ffmpeg}" >/dev/null; then
   bash convert-media.sh "$WORK/media/convert"
   CONVERT="$WORK/media/convert"
 fi
-node fake-tmdb.js &
+node fake-tmdb.js "$WORK/media/anime" &
 TMDB=$!
 trap 'kill $TMDB' EXIT
 FENRIR_TMDB_URL=http://127.0.0.1:8948/3 FENRIR_TMDB_IMAGES=http://127.0.0.1:8948/t/p FENRIR_TMDB_KEY=test \
@@ -24,4 +24,4 @@ FENRIR_DATA="$WORK/config" FENRIR_BIND=127.0.0.1:8947 FENRIR_WEB_DIR="$WEB" \
 SERVER=$!
 trap 'kill $SERVER $TMDB' EXIT
 for _ in $(seq 50); do grep -q 'listening on' "$WORK/server.log" && break; sleep 0.1; done
-BASE=http://127.0.0.1:8947 MEDIA="$WORK/media/library" CONVERT="$CONVERT" DESKTOP_EXE="$TARGET/debug/fenrir.exe" node run.js
+BASE=http://127.0.0.1:8947 MEDIA="$WORK/media/library" CONVERT="$CONVERT" ANIME="$WORK/media/anime" SHOKO=http://127.0.0.1:8948/shoko DESKTOP_EXE="$TARGET/debug/fenrir.exe" node run.js

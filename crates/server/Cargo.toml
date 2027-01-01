@@ -7,6 +7,7 @@ license = "GPL-3.0-or-later"
 
 [dependencies]
 fenrir-domain.workspace = true
+fenrir-anime = { path = "../anime" }
 serde.workspace = true
 serde_json.workspace = true
 argon2 = "0.5"

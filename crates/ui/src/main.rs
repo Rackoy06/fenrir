@@ -396,66 +396,88 @@ fn Grid(
         }
     };
 
+    // A show with several seasons has a heading before each.
+    let seasons = show().is_some() && items.iter().any(|i| i.season != items[0].season);
+    let headings: Vec<Option<String>> = items
+        .iter()
+        .enumerate()
+        .map(|(at, item)| {
+            let first = at == 0 || items[at - 1].season != item.season;
+            (seasons && first).then(|| match (&item.season_title, item.season) {
+                (Some(title), _) => title.clone(),
+                (None, Some(0)) => "Specials".to_string(),
+                (None, Some(number)) => format!("Season {number}"),
+                (None, None) => "Other".to_string(),
+            })
+        })
+        .collect();
+
     rsx! {
         div { class: if show().is_some() { "grid wide" } else { "grid" }, onkeydown,
-            for (index, item) in items.into_iter().enumerate() {
-                div { key: "{item.id}", class: "cell",
-                    button {
-                        class: "tile",
-                        onmounted: move |event| async move {
-                            tiles.write().insert(index, event.data());
-                            // Returning to the grid restores the same tile.
-                            if index == *last_focus.peek() {
-                                let _ = event.data().set_focus(true).await;
-                            }
-                        },
-                        onfocus: move |_| last_focus.set(index),
-                        onclick: {
-                            let item = item.clone();
-                            move |_| {
-                                last_focus.set(index);
-                                match item.series.clone() {
-                                    Some(series) if item.episodes > 0 => {
-                                        last_focus.set(0);
-                                        show.set(Some((item.library_id, series)));
-                                    }
-                                    _ => opened.set(Some(item.clone())),
-                                }
-                            }
-                        },
-                        if let Some(poster) = &item.poster {
-                            img { src: api.artwork(poster), alt: "", loading: "lazy" }
-                        }
-                        span { class: "caption",
-                            strong { {page::label(&item.title, item.season, item.episode)} }
-                            if item.episodes > 0 {
-                                small { if item.episodes == 1 { "1 episode" } else { "{item.episodes} episodes" } }
-                            } else if let Some(year) = item.year {
-                                small { "{year}" }
-                            }
-                            if item.episodes == 0 && !item.watched && item.position_ms > 0 {
-                                em { "In progress" }
-                            }
-                        }
-                        // Top corner, as in Plex: episodes left to watch, or a tick.
-                        if item.episodes > 0 && item.unwatched > 0 {
-                            span { class: "badge", title: "Unwatched episodes", "{item.unwatched}" }
-                        } else if item.episodes > 0 || item.watched {
-                            span { class: "badge tick", role: "img", "aria-label": "Watched", "✓" }
-                        }
+            for (index, (item, heading)) in items.into_iter().zip(headings).enumerate() {
+                // One keyed wrapper, which takes no part in the layout.
+                div { key: "{item.id}", class: "contents",
+                    if let Some(heading) = heading {
+                        h3 { class: "season", "{heading}" }
                     }
-                    if item.episodes == 0 {
+                    div { class: "cell",
                         button {
-                            class: "quick",
-                            "aria-label": "Play {item.title}",
+                            class: "tile",
+                            onmounted: move |event| async move {
+                                tiles.write().insert(index, event.data());
+                                // Returning to the grid restores the same tile.
+                                if index == *last_focus.peek() {
+                                    let _ = event.data().set_focus(true).await;
+                                }
+                            },
+                            onfocus: move |_| last_focus.set(index),
                             onclick: {
                                 let item = item.clone();
                                 move |_| {
                                     last_focus.set(index);
-                                    playing.set(Some(item.clone()));
+                                    match item.series.clone() {
+                                        Some(series) if item.episodes > 0 => {
+                                            last_focus.set(0);
+                                            show.set(Some((item.library_id, series)));
+                                        }
+                                        _ => opened.set(Some(item.clone())),
+                                    }
                                 }
                             },
-                            "▶"
+                            if let Some(poster) = &item.poster {
+                                img { src: api.artwork(poster), alt: "", loading: "lazy" }
+                            }
+                            span { class: "caption",
+                                strong { {page::label(&item.title, item.season, item.episode)} }
+                                if item.episodes > 0 {
+                                    small { if item.episodes == 1 { "1 episode" } else { "{item.episodes} episodes" } }
+                                } else if let Some(year) = item.year {
+                                    small { "{year}" }
+                                }
+                                if item.episodes == 0 && !item.watched && item.position_ms > 0 {
+                                    em { "In progress" }
+                                }
+                            }
+                            // Top corner, as in Plex: episodes left to watch, or a tick.
+                            if item.episodes > 0 && item.unwatched > 0 {
+                                span { class: "badge", title: "Unwatched episodes", "{item.unwatched}" }
+                            } else if item.episodes > 0 || item.watched {
+                                span { class: "badge tick", role: "img", "aria-label": "Watched", "✓" }
+                            }
+                        }
+                        if item.episodes == 0 {
+                            button {
+                                class: "quick",
+                                "aria-label": "Play {item.title}",
+                                onclick: {
+                                    let item = item.clone();
+                                    move |_| {
+                                        last_focus.set(index);
+                                        playing.set(Some(item.clone()));
+                                    }
+                                },
+                                "▶"
+                            }
                         }
                     }
                 }

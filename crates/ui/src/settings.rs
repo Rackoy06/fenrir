@@ -335,7 +335,7 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
                     FolderRow { key: "{folder.id}", api: api(), library: id, folder, notice, on_change }
                 }
                 if library.media == "anime" {
-                    p { strong { "Shoko" } ": linking for metadata and ordering is not built yet." }
+                    Shoko { api: api(), library: id, scanning: library.scanning, on_change }
                 }
                 if library.kind == "custom" {
                     Confirm {
@@ -349,6 +349,92 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
                         },
                     }
                 }
+            }
+        }
+    }
+}
+
+/// Optional: take an anime library's organisation from Shoko instead of TMDB.
+#[component]
+fn Shoko(api: Api, library: i64, scanning: bool, on_change: EventHandler<()>) -> Element {
+    let api = use_signal(|| api);
+    let mut status = use_resource(move || async move { api().shoko(library).await });
+    // A sync has finished, or started, since this was last read.
+    let mut was_scanning = use_signal(|| scanning);
+    if was_scanning() != scanning {
+        was_scanning.set(scanning);
+        status.restart();
+    }
+    let mut url = use_signal(String::new);
+    // The account a new Shoko server comes with.
+    let mut username = use_signal(|| "Default".to_string());
+    let mut password = use_signal(String::new);
+    let mut notice = use_signal(String::new);
+    let mut done = move |result: Result<(), String>| {
+        match result {
+            Ok(()) => {
+                password.set(String::new());
+                notice.set(String::new());
+            }
+            Err(e) => notice.set(e),
+        }
+        status.restart();
+        on_change.call(());
+    };
+    let Some(Ok(state)) = status() else {
+        return rsx! {};
+    };
+
+    rsx! {
+        div { class: "shoko",
+            strong { "Shoko" }
+            if state.linked {
+                p {
+                    "Linked to {state.url}. "
+                    if scanning {
+                        "Reading from Shoko…"
+                    } else {
+                        "{state.matched} of {state.total} files recognised."
+                    }
+                }
+                if let Some(why) = &state.error {
+                    p { class: "error", "Last sync failed: {why}" }
+                }
+                div { class: "row",
+                    label {
+                        input {
+                            r#type: "checkbox",
+                            checked: state.groups,
+                            onchange: move |e| async move {
+                                done(api().shoko_groups(library, e.checked()).await);
+                            },
+                        }
+                        " One show per Shoko group"
+                    }
+                    Confirm {
+                        label: "Unlink",
+                        on_confirm: move |_| async move {
+                            done(api().unlink_shoko(library).await);
+                        },
+                    }
+                }
+            } else {
+                p { "Link Shoko to use its groups, titles and artwork. Without it, TMDB is used." }
+                form { class: "row",
+                    onsubmit: move |e: FormEvent| {
+                        e.prevent_default();
+                        notice.set("Linking…".into());
+                        let link = ShokoLink { url: url(), username: username(), password: password() };
+                        async move { done(api().link_shoko(library, &link).await) }
+                    },
+                    input { class: "grow", "aria-label": "Shoko address", placeholder: "Address, e.g. 192.168.1.10:8111", value: "{url}", oninput: move |e| url.set(e.value()) }
+                    input { "aria-label": "Shoko username", value: "{username}", autocomplete: "off", oninput: move |e| username.set(e.value()) }
+                    input { "aria-label": "Shoko password", r#type: "password", placeholder: "Password", value: "{password}", autocomplete: "off", oninput: move |e| password.set(e.value()) }
+                    button { r#type: "submit", class: "primary", "Link" }
+                }
+            }
+            if !notice().is_empty() {
+                p { class: "notice", role: "status", "{notice}" }
             }
         }
     }

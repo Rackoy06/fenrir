@@ -4,6 +4,7 @@ mod db;
 mod metadata;
 mod play;
 mod scan;
+mod shoko;
 #[cfg(test)]
 mod tests;
 mod tmdb;

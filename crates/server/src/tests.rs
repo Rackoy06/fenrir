@@ -861,3 +861,169 @@ async fn only_a_working_key_is_saved_and_it_is_never_returned() {
     let (_, state) = s.call("GET", url, &token, Value::Null).await;
     assert_eq!(state, json!({"built_in": true, "own": true}));
 }
+
+/// Stands in for Shoko: one group of two series, each with one recognised file.
+async fn fake_shoko() -> String {
+    use axum::extract::Request;
+    use axum::response::IntoResponse;
+
+    let handler = |request: Request| async move {
+        let path = request.uri().path().to_owned();
+        if path == "/api/auth" {
+            return axum::Json(json!({"apikey": "shoko-key"})).into_response();
+        }
+        if request
+            .headers()
+            .get("apikey")
+            .is_none_or(|k| k != "shoko-key")
+        {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let file = |id, size, path: &str, series, episode| {
+            json!({"ID": id, "Size": size, "Locations": [{"RelativePath": path}],
+                   "SeriesIDs": [{"SeriesID": {"ID": series}, "EpisodeIDs": [{"ID": episode}]}]})
+        };
+        let series = |id, name: &str, date: &str| {
+            json!({"IDs": {"ID": id, "TopLevelGroup": 5}, "Name": name,
+                   "Description": format!("About {name}."),
+                   "AniDB": {"AirDate": date, "Rating": {"Value": 820, "MaxValue": 1000}},
+                   "Images": {"Posters": [{"UID": "0f8fad5b-d9cb-469f-a165-70867728950e"}]}})
+        };
+        let episode = |id, name: &str| {
+            json!({"List": [{"IDs": {"ID": id}, "Name": name, "Description": "Things happen.",
+                             "AniDB": {"Type": "Episode", "EpisodeNumber": 1}}]})
+        };
+        let reply = match path.as_str() {
+            // Shoko sees the same files under its own folders.
+            "/api/v3/File" => json!({"Total": 2, "List": [
+                file(1, 3, "anime\\A\\a1.mkv", 1, 11),
+                file(2, 4, "anime/B/b1.mkv", 2, 21),
+            ]}),
+            "/api/v3/Series/1" => series(1, "First", "2016-04-01"),
+            "/api/v3/Series/2" => series(2, "Second", "2017-01-01"),
+            "/api/v3/Series/1/Episode" => episode(11, "Arrival"),
+            "/api/v3/Series/2/Episode" => episode(21, "Return"),
+            "/api/v3/Series/1/Cast" => json!([{"Character": {"Name": "Hero"},
+                                                "Staff": {"Name": "Voice"}}]),
+            "/api/v3/Group/5" => json!({"IDs": {"ID": 5, "MainSeries": 1}, "Name": "Franchise"}),
+            "/api/v3/Group/5/Series" => json!([
+                series(2, "Second", "2017-01-01"),
+                series(1, "First", "2016-04-01"),
+            ]),
+            "/api/v3/Image/0f8fad5b-d9cb-469f-a165-70867728950e" => {
+                return "cover".into_response();
+            }
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        axum::Json(reply).into_response()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move { axum::serve(listener, Router::new().fallback(handler)).await });
+    address
+}
+
+impl Server {
+    async fn settled(&self, token: &str) {
+        for _ in 0..500 {
+            let (_, all) = self.call("GET", "/api/libraries", token, Value::Null).await;
+            if all
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|l| l["scanning"] == false)
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("never finished");
+    }
+
+    /// Titles of the grouped listing.
+    async fn titles(&self, token: &str, query: &str) -> Vec<String> {
+        let url = format!("/api/items?{query}");
+        let (_, page) = self.call("GET", &url, token, Value::Null).await;
+        let items = page["items"].as_array().unwrap();
+        items
+            .iter()
+            .map(|i| i["title"].as_str().unwrap().into())
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_linked_library_follows_shokos_groups() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("A/a1.mkv", b"one");
+    s.write("B/b1.mkv", b"two!");
+    s.write("Unknown.mkv", b"three");
+    let library = s.fetched(&token, "anime").await;
+    assert_eq!(s.titles(&token, "group=true").await, ["A", "B", "Unknown"]);
+
+    let url = format!("/api/libraries/{library}/shoko");
+    let body = json!({"url": fake_shoko().await, "username": "Default", "password": ""});
+    let (status, _) = s.call("PUT", &url, &token, body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    s.settled(&token).await;
+
+    let (_, state) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!((&state["matched"], &state["total"]), (&json!(2), &json!(3)));
+    assert_eq!(state["error"], Value::Null);
+    assert!(!state.to_string().contains("shoko-key"));
+    assert_eq!(
+        s.titles(&token, "group=true").await,
+        ["Franchise", "Unknown"]
+    );
+
+    // Each series of the group is a season, oldest first.
+    let (_, inside) = s
+        .call("GET", "/api/items?series=shoko:g5", &token, Value::Null)
+        .await;
+    let seasons: Vec<(i64, &str, &str)> = inside["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            (
+                i["season"].as_i64().unwrap(),
+                i["season_title"].as_str().unwrap(),
+                i["title"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(seasons, [(1, "First", "Arrival"), (2, "Second", "Return")]);
+
+    let show = format!("library={library}&series=shoko:g5");
+    let details = s.details(&token, &show).await;
+    assert_eq!(details["title"], "Franchise");
+    assert_eq!(details["overview"], "About First.");
+    assert_eq!(details["rating"], 8.2);
+    assert_eq!(details["cast"][0]["role"], "Hero");
+    let poster = details["poster"].as_str().unwrap();
+    let (status, bytes) = s.range(&format!("/api/artwork/{poster}"), "bytes=0-").await;
+    assert_eq!((status, bytes.as_slice()), (StatusCode::OK, &b"cover"[..]));
+
+    // An edit outlives the next sync.
+    let edit = json!({"title": "My name", "year": 2016, "overview": ""});
+    let details_url = format!("/api/details?{show}");
+    s.call("PUT", &details_url, &token, edit).await;
+    s.scan(&token, library).await;
+    s.settled(&token).await;
+    assert_eq!(s.details(&token, &show).await["title"], "My name");
+
+    // Without groups, each series is its own show.
+    let groups = format!("{url}/groups");
+    s.call("PUT", &groups, &token, json!({"groups": false}))
+        .await;
+    s.settled(&token).await;
+    assert_eq!(
+        s.titles(&token, "group=true").await,
+        ["First", "Second", "Unknown"]
+    );
+
+    s.call("DELETE", &url, &token, Value::Null).await;
+    s.settled(&token).await;
+    assert_eq!(s.titles(&token, "group=true").await, ["A", "B", "Unknown"]);
+}

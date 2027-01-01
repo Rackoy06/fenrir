@@ -4,13 +4,15 @@
 //   MEDIA       media folder as the server sees it (first phase)
 //   CONVERT     optional folder, as the server sees it, made by convert-media.sh
 //   DESKTOP_EXE optional desktop client to test (Windows)
+//   ANIME       anime folder as the server sees it (media.js makes it beside MEDIA)
+//   SHOKO       stand-in Shoko's address as the server sees it
 //   EXPECT_BUILT_IN_KEY set when the image was built with a TMDB key
 // The first phase expects the server to be pointed at fake-tmdb.js.
 const { chromium, devices } = require("playwright-core");
 const { spawn } = require("child_process");
 const fs = require("fs"), path = require("path");
 
-const { BASE = "http://127.0.0.1:8940", PHASE = "first", MEDIA, CONVERT, DESKTOP_EXE, EXPECT_BUILT_IN_KEY } = process.env;
+const { BASE = "http://127.0.0.1:8940", PHASE = "first", MEDIA, CONVERT, DESKTOP_EXE, ANIME, SHOKO, EXPECT_BUILT_IN_KEY } = process.env;
 const shots = path.join(__dirname, "screenshots");
 const credentials = { username: "admin", password: "synthetic-test-pw" };
 const ok = (name, condition) => {
@@ -110,6 +112,34 @@ async function metadata(page) {
   await tilesReady(page);
 }
 
+// Links the Anime library to Shoko in Settings, then unlinks it.
+async function shoko(page) {
+  const all = await (await call(page, "GET", "/libraries")).json();
+  const id = all.find((l) => l.kind === "anime").id;
+  await call(page, "POST", `/libraries/${id}/folders`, { path: ANIME });
+  await call(page, "POST", `/libraries/${id}/scan`);
+  await page.reload();
+  const nav = page.getByRole("navigation");
+  await nav.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Edit Anime" }).click();
+  await page.getByLabel("Shoko address").fill(SHOKO);
+  await page.getByRole("button", { name: "Link", exact: true }).click();
+  await page.getByText("2 of 2 files recognised.").waitFor({ timeout: 20000 });
+  ok("shoko: linking from Settings recognises the files", true);
+  await page.screenshot({ path: `${shots}/web-shoko-settings.png` });
+  await nav.getByRole("button", { name: "Anime" }).click();
+  await page.locator(".tile", { hasText: "Comet Saga" }).click();
+  await page.locator(".tile", { hasText: "Orbit" }).waitFor();
+  const seasons = await page.locator(".season").allTextContents();
+  ok("shoko: a group is one show with a season per series", seasons.join() === "Comet,Comet II");
+  await page.screenshot({ path: `${shots}/web-shoko-show.png` });
+  await call(page, "DELETE", `/libraries/${id}/shoko`);
+  const folder = (await (await call(page, "GET", "/libraries")).json()).find((l) => l.id === id).folders[0].id;
+  await call(page, "DELETE", `/libraries/${id}/folders/${folder}`);
+  await page.reload();
+  await tilesReady(page);
+}
+
 // Plays a film with AC3 sound, then removes its library again.
 async function conversion(page) {
   const api = (method, url, data) => call(page, method, url, data);
@@ -205,6 +235,7 @@ async function browser_(browser) {
   ok("web: stays signed in after reload", true);
   const manifest = await (await page.request.get(`${BASE}/manifest.webmanifest`)).json();
   ok("web: installable manifest", manifest.display === "standalone");
+  if (SHOKO) await shoko(page);
   if (CONVERT) await conversion(page);
   for (const icon of [...manifest.icons.map((i) => i.src), "apple-touch-icon.png", "tmdb.svg"]) {
     ok(`web: ${icon} served`, (await page.request.get(`${BASE}/${icon}`)).ok());

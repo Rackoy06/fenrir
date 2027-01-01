@@ -102,6 +102,16 @@ pub fn map_groups(groups: &[Group]) -> Mapping {
     result
 }
 
+/// A series on its own, as a single season: each file with its place.
+pub fn map_series(series: &Series) -> Vec<(Id, Placement)> {
+    let mut placed = HashSet::new();
+    number_episodes(series, 1)
+        .into_iter()
+        .flat_map(|(placement, episode)| episode.files.iter().map(move |f| (*f, placement.clone())))
+        .filter(|(file, _)| placed.insert(*file))
+        .collect()
+}
+
 /// Air date, then series ID: the order of Shoko's `AllSeries`.
 fn members_in_order(group: &Group) -> Vec<&Series> {
     let mut seen = HashSet::new();

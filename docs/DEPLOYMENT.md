@@ -41,6 +41,13 @@ names are sent, as search terms. Posters are kept in `/config/artwork`.
 When building yourself, pass a key with
 `docker build --secret id=tmdb_key,env=TMDB_API_KEY -f deploy/Dockerfile .`
 
+## Shoko (optional, anime)
+Settings, then **Edit** on the Anime library: enter Shoko's address (the NAS
+address and port 8111, not `localhost`), username and password. The password is
+not stored; Shoko issues Fenrir an API key, which appears in Shoko's list of
+devices as "Fenrir". Fenrir only reads from Shoko. Files are matched by name and
+size, so Shoko and Fenrir may mount the media under different paths.
+
 ## Server from source
 `cargo run --release -p fenrir-server` (listens on 127.0.0.1:8940).
 Settings: `FENRIR_DATA`, `FENRIR_BIND`, `FENRIR_WEB_DIR`.

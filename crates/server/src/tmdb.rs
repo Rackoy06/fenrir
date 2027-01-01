@@ -74,7 +74,7 @@ pub fn image_name(path: &str) -> Option<String> {
     let name = path.strip_prefix('/').unwrap_or(path);
     let (stem, extension) = name.split_once('.')?;
     let plain = !stem.is_empty()
-        && stem.len() <= 64
+        && stem.len() <= 80
         && stem.bytes().all(|b| b.is_ascii_alphanumeric())
         && matches!(extension, "jpg" | "png");
     plain.then(|| name.to_owned())

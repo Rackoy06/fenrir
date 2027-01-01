@@ -59,10 +59,8 @@ pub fn Info(
     let heading = label(&found.title, season_episode.0, season_episode.1);
     let watched = found.watched;
     let position_ms = found.position_ms;
-    let matchable = matches!(found.kind.as_str(), "movie" | "show");
-    let show_name = item()
-        .filter(|_| found.kind == "episode")
-        .and_then(|i| i.series);
+    let matchable = !found.shoko && matches!(found.kind.as_str(), "movie" | "show");
+    let show_name = found.show.clone();
 
     rsx! {
         article { class: "info",
@@ -101,7 +99,7 @@ pub fn Info(
                         button { onclick: move |_| panel.set(if panel() == Panel::Edit { Panel::Closed } else { Panel::Edit }), "Edit" }
                         if found.kind != "other" {
                             button {
-                                title: "Fetch this again from TMDB, replacing any edits",
+                                title: "Fetch this again, replacing any edits",
                                 onclick: move |_| async move {
                                     notice.set("Refreshing…".into());
                                     done(api().refresh_details(&target()).await);

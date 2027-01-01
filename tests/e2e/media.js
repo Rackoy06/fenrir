@@ -37,4 +37,10 @@ const fs = require("fs"), path = require("path");
     // Different lengths, so each file has its own identity.
     fs.writeFileSync(file, Buffer.concat([Buffer.from(b64, "base64"), Buffer.alloc(i + 1)]));
   });
+  // A second folder, laid out as an anime collection.
+  ["Comet A/Comet 01", "Comet B/Comet II 01"].forEach((name, i) => {
+    const file = path.join(process.argv[2], "..", "anime", name + ".webm");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, Buffer.concat([Buffer.from(b64, "base64"), Buffer.alloc(20 + i)]));
+  });
 })();

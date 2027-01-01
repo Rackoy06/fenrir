@@ -116,6 +116,9 @@ pub struct Item {
     pub season: Option<i64>,
     #[serde(default)]
     pub episode: Option<i64>,
+    /// The name of its season, where Shoko gives one.
+    #[serde(default)]
+    pub season_title: Option<String>,
 }
 
 /// One film or episode (`item`), or a whole show (`library` and `series`).
@@ -147,6 +150,10 @@ pub struct Details {
     /// This user's place in it; zero for a show.
     pub position_ms: i64,
     pub watched: bool,
+    /// An episode's show, by name.
+    pub show: Option<String>,
+    /// Organised by Shoko, so there is no match to change here.
+    pub shoko: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -189,6 +196,32 @@ pub struct KeyStatus {
 pub struct OwnKey {
     /// Empty removes it.
     pub key: String,
+}
+
+/// Signing in to a Shoko server. Only the key Shoko returns is kept.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShokoLink {
+    pub url: String,
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ShokoGroups {
+    /// One show per Shoko group, rather than per series.
+    pub groups: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ShokoStatus {
+    pub linked: bool,
+    pub url: String,
+    pub groups: bool,
+    /// Why the last sync failed.
+    pub error: Option<String>,
+    /// Items Shoko recognised, out of all in the library.
+    pub matched: i64,
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

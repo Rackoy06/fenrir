@@ -149,6 +149,21 @@ CREATE TABLE show_meta (
 );
 CREATE TABLE secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 "#,
+    // Shoko. `show` overrides the folder as what an item belongs to.
+    r#"
+CREATE TABLE shoko_links (
+    library_id INTEGER PRIMARY KEY REFERENCES libraries ON DELETE CASCADE,
+    url TEXT NOT NULL,
+    api_key TEXT NOT NULL,
+    use_groups INTEGER NOT NULL DEFAULT 1,
+    error TEXT
+);
+ALTER TABLE item_meta ADD COLUMN source TEXT;
+ALTER TABLE item_meta ADD COLUMN show TEXT;
+ALTER TABLE item_meta ADD COLUMN season_title TEXT;
+ALTER TABLE item_meta ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE show_meta ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
