@@ -15,6 +15,7 @@ pub fn Settings(
     let mut notice = use_signal(String::new);
     let mut name = use_signal(String::new);
     let mut path = use_signal(String::new);
+    let mut media = use_signal(|| "movies".to_string());
     // Position of the library being dragged.
     let mut dragged = use_signal(|| None::<usize>);
 
@@ -35,6 +36,7 @@ pub fn Settings(
         event.prevent_default();
         let library = NewLibrary {
             name: name(),
+            media: Some(media()),
             path: path(),
         };
         notice.set("Scanning…".into());
@@ -140,6 +142,7 @@ pub fn Settings(
             h3 { "Add another library" }
             form { class: "row", onsubmit: add,
                 input { placeholder: "Name", value: "{name}", oninput: move |e| name.set(e.value()) }
+                MediaSelect { label: "Type of library", value: media(), on_pick: move |v| media.set(v) }
                 input { class: "grow", placeholder: "Folder on the server, e.g. /media/anime", value: "{path}", oninput: move |e| path.set(e.value()) }
                 button { r#type: "submit", "Add library" }
             }
@@ -159,6 +162,7 @@ fn Editor(
     let id = library.id;
     let mut open = use_signal(|| false);
     let mut name = use_signal(|| library.name.clone());
+    let mut media = use_signal(|| library.media.clone());
     let mut added = use_signal(String::new);
 
     // Every change to folders is followed by a scan, so it shows at once.
@@ -176,8 +180,12 @@ fn Editor(
     };
     let rename = move |event: FormEvent| async move {
         event.prevent_default();
-        match api().rename_library(id, name()).await {
-            Ok(()) => notice.set("Renamed".into()),
+        let edit = LibraryEdit {
+            name: name(),
+            media: Some(media()),
+        };
+        match api().edit_library(id, edit).await {
+            Ok(()) => notice.set("Saved".into()),
             Err(e) => notice.set(e),
         }
         on_change.call(());
@@ -208,14 +216,20 @@ fn Editor(
             div { class: "editor",
                 form { class: "row", onsubmit: rename,
                     input { class: "grow", "aria-label": "{library.name} name", value: "{name}", oninput: move |e| name.set(e.value()) }
-                    button { r#type: "submit", "Rename" }
+                    if library.kind == "custom" {
+                        MediaSelect { label: "{library.name} type", value: media(), on_pick: move |v| media.set(v) }
+                    }
+                    button { r#type: "submit", "aria-label": "Save details of {library.name}", "Save" }
                 }
                 for folder in library.folders.clone() {
                     FolderRow { key: "{folder.id}", api: api(), library: id, folder, notice, on_change }
                 }
                 form { class: "row", onsubmit: add,
-                    input { class: "grow", "aria-label": "{library.name} folder", placeholder: "Folder on the server, e.g. /media/{library.kind}", value: "{added}", oninput: move |e| added.set(e.value()) }
+                    input { class: "grow", "aria-label": "{library.name} folder", placeholder: "Folder on the server, e.g. /media/{library.media}", value: "{added}", oninput: move |e| added.set(e.value()) }
                     button { r#type: "submit", "aria-label": "Add folder to {library.name}", "Add folder" }
+                }
+                if library.media == "anime" {
+                    p { strong { "Shoko" } ": linking for metadata and ordering is not built yet." }
                 }
                 if library.kind == "custom" {
                     Confirm {
@@ -328,6 +342,24 @@ fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
                 for (minutes, label) in SCHEDULES {
                     option { value: "{minutes}", selected: settings.scan_minutes == minutes, "{label}" }
                 }
+            }
+        }
+    }
+}
+
+const MEDIA_TYPES: [(&str, &str); 4] = [
+    ("movies", "Movies"),
+    ("tv", "TV"),
+    ("anime", "Anime"),
+    ("other", "Other"),
+];
+
+#[component]
+fn MediaSelect(label: String, value: String, on_pick: EventHandler<String>) -> Element {
+    rsx! {
+        select { "aria-label": "{label}", onchange: move |e| on_pick.call(e.value()),
+            for (id, text) in MEDIA_TYPES {
+                option { value: id, selected: value == id, "{text}" }
             }
         }
     }

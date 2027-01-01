@@ -502,6 +502,17 @@ async fn a_library_can_span_folders_and_be_renamed() {
     assert_eq!(status, StatusCode::CONFLICT);
     let (status, _) = s.call("PUT", &url, &token, json!({"name": "Kids"})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
+    let typed = |media: &str| json!({"name": "Kids", "media": media});
+    let (status, _) = s.call("PUT", &url, &token, typed("cartoons")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = s.call("PUT", &url, &token, typed("anime")).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, all) = s.call("GET", "/api/libraries", &token, Value::Null).await;
+    assert_eq!(all[3]["media"], "anime");
+    let movies = format!("/api/libraries/{}", all[0]["id"]);
+    let retyped = json!({"name": "Movies", "media": "anime"});
+    let (status, _) = s.call("PUT", &movies, &token, retyped).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
     let (status, _) = s.call("DELETE", &url, &token, Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(s.items(&token).await.is_empty());

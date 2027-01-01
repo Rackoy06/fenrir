@@ -23,6 +23,8 @@ pub struct Session {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NewLibrary {
     pub name: String,
+    #[serde(default)]
+    pub media: Option<String>,
     pub path: String,
 }
 
@@ -32,6 +34,8 @@ pub struct Library {
     pub name: String,
     /// `movies`, `tv`, `anime` (always present) or `custom`.
     pub kind: String,
+    /// What it holds: `movies`, `tv`, `anime` or `other`. Decides its settings.
+    pub media: String,
     /// Only sent to administrators. Empty until a folder is chosen.
     pub folders: Vec<LibraryFolder>,
     /// This user's choice to leave it out of the sidebar and Home.
@@ -56,8 +60,11 @@ pub struct ServerSettings {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Rename {
+pub struct LibraryEdit {
     pub name: String,
+    /// Left as it was when absent.
+    #[serde(default)]
+    pub media: Option<String>,
 }
 
 /// One entry of a user's sidebar, sent in display order.

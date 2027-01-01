@@ -1270,4 +1270,6 @@ server is its administrator.
 
 Movies, TV and Anime exist by default, in that order; using any of them is
 optional. Users can reorder them, and more libraries can be added. Libraries are
-managed in Settings, and navigation is a sidebar.
+managed in Settings, and navigation is a sidebar. Each library has a type
+(movies, TV, anime or other) that decides which settings it offers; anime
+libraries can link to Shoko for metadata and ordering.

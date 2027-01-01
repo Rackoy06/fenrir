@@ -168,7 +168,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/libraries/layout", put(set_layout))
         .route(
             "/api/libraries/{id}",
-            put(rename_library).delete(remove_library),
+            put(edit_library).delete(remove_library),
         )
         .route("/api/libraries/{id}/folders", post(add_folder))
         .route(
@@ -390,7 +390,7 @@ async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Libr
     let db = app.db();
     let mut rows: Vec<Library> = db
         .prepare(
-            "SELECT l.id, l.name, l.kind, COALESCE(p.hidden, 0)
+            "SELECT l.id, l.name, l.kind, COALESCE(p.hidden, 0), l.media
              FROM libraries l
              LEFT JOIN library_prefs p ON p.library_id = l.id AND p.user_id = ?1
              WHERE ?2 OR l.id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1)
@@ -405,6 +405,7 @@ async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Libr
                 kind: r.get(2)?,
                 folders: Vec::new(),
                 hidden: r.get(3)?,
+                media: r.get(4)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -465,19 +466,29 @@ fn require_library(db: &Connection, id: i64) -> Reply<String> {
     .ok_or(NOT_FOUND)
 }
 
+const MEDIA_TYPES: [&str; 4] = ["movies", "tv", "anime", "other"];
+
+fn media_type(media: &str) -> Reply<&str> {
+    MEDIA_TYPES
+        .into_iter()
+        .find(|known| *known == media)
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "unknown library type"))
+}
+
 async fn add_library(
     State(app): State<Shared>,
     _: Admin,
     Json(body): Json<NewLibrary>,
 ) -> Reply<Json<Library>> {
     let path = directory(&body.path)?;
+    let media = media_type(body.media.as_deref().unwrap_or("other"))?.to_owned();
     let mut db = app.db();
     let tx = db.transaction()?;
     let name = library_name(&tx, &body.name, 0)?;
     // The old path column must still hold something unique.
     tx.execute(
-        "INSERT INTO libraries (name, path) VALUES (?1, ':' || hex(randomblob(16)))",
-        [&name],
+        "INSERT INTO libraries (name, path, media) VALUES (?1, ':' || hex(randomblob(16)), ?2)",
+        [&name, &media],
     )?;
     let id = tx.last_insert_rowid();
     tx.execute(
@@ -491,23 +502,31 @@ async fn add_library(
         id,
         name,
         kind: "custom".into(),
+        media,
         folders,
         hidden: false,
     }))
 }
 
-async fn rename_library(
+async fn edit_library(
     State(app): State<Shared>,
     _: Admin,
     UrlPath(id): UrlPath<i64>,
-    Json(body): Json<Rename>,
+    Json(body): Json<LibraryEdit>,
 ) -> Reply<StatusCode> {
     let db = app.db();
-    require_library(&db, id)?;
+    let kind = require_library(&db, id)?;
     let name = library_name(&db, &body.name, id)?;
+    let media = body.media.as_deref().map(media_type).transpose()?;
+    if kind != "custom" && media.is_some_and(|m| m != kind) {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "the type of this library is fixed",
+        ));
+    }
     db.execute(
-        "UPDATE libraries SET name = ?2 WHERE id = ?1",
-        params![id, name],
+        "UPDATE libraries SET name = ?2, media = COALESCE(?3, media) WHERE id = ?1",
+        params![id, name, media],
     )?;
     Ok(StatusCode::NO_CONTENT)
 }

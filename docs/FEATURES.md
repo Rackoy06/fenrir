@@ -10,6 +10,7 @@ in its target setting. Anything not listed is not started.
 | Edit a library: rename, several folders, scan | Verified (API tests; adding a folder end to end) |
 | Drag or arrows to reorder libraries | Verified in Chromium; not on a touch screen |
 | Scheduled scanning (hourly by default) | Scan and setting verified; the timer itself is not tested |
+| Library types (movies, TV, anime, other); no type-specific settings work yet | Verified (API tests) |
 | Sort by title or date added, unwatched-only filter | Verified (API and end-to-end tests) |
 | Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |

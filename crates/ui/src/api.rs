@@ -117,9 +117,9 @@ impl Api {
         self.change(Method::PUT, path, Some(&settings)).await
     }
 
-    pub async fn rename_library(&self, id: i64, name: String) -> Result<(), String> {
+    pub async fn edit_library(&self, id: i64, edit: LibraryEdit) -> Result<(), String> {
         let path = format!("/api/libraries/{id}");
-        self.change(Method::PUT, path, Some(&Rename { name })).await
+        self.change(Method::PUT, path, Some(&edit)).await
     }
 
     pub async fn add_folder(&self, id: i64, path: String) -> Result<(), String> {

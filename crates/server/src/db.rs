@@ -118,6 +118,10 @@ CREATE INDEX files_library ON files (library_id);
     r#"
 CREATE TABLE settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
 "#,
+    r#"
+ALTER TABLE libraries ADD COLUMN media TEXT NOT NULL DEFAULT 'other';
+UPDATE libraries SET media = kind WHERE kind != 'custom';
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
