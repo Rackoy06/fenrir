@@ -1,5 +1,5 @@
 /* Dark for everyone, whatever the device prefers. */
-:root { color-scheme: dark; --bg: #1c1c1e; --fg: #e9e9ea; --card: #28282b; --accent: #6d9bff; }
+:root { color-scheme: dark; --bg: #1c1c1e; --fg: #e9e9ea; --card: #28282b; --accent: #d4d4d8; accent-color: #d4d4d8; }
 /* A fixed, compact size. Only screens far wider than a monitor (televisions
    at 4K) scale up. */
 body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.4 system-ui, sans-serif; }
@@ -29,7 +29,7 @@ main.home { display: grid; grid-template-columns: 13rem minmax(0, 1fr); min-heig
 nav { display: flex; flex-direction: column; gap: .2rem; flex: 1; }
 nav button, .sign-out { text-align: left; background: none; border-color: transparent; }
 nav button:hover, .sign-out:hover { background: var(--card); }
-nav button[aria-current="page"] { background: #2f6df6; color: #fff; font-weight: 600; }
+nav button[aria-current="page"] { background: var(--accent); color: #111; font-weight: 600; }
 .settings-link { margin-top: auto; border-top-color: #8884; border-radius: 0; }
 .home > section { min-width: 0; padding: max(1rem, env(safe-area-inset-top)) max(1.4rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) 1.4rem; }
 .row { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin-bottom: .3rem; }
