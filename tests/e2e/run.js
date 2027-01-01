@@ -65,10 +65,21 @@ async function browser_(browser) {
     ok("restart: watch progress persisted", (await page.locator(".tile em").count()) === 1);
     return;
   }
+  await page.getByLabel("Username").waitFor();
+  await page.screenshot({ path: `${shots}/web-signin.png` });
   await signIn(page);
-  await page.getByPlaceholder("Media folder on the server").fill(MEDIA);
-  await page.getByRole("button", { name: "Add library" }).click();
+  const nav = page.getByRole("navigation").getByRole("button");
+  await nav.filter({ hasText: "Anime" }).waitFor();
+  ok("web: default libraries", (await nav.allTextContents()).join() === "Home,Movies,TV,Anime,Settings");
+  await nav.filter({ hasText: "Settings" }).click();
+  await page.getByLabel("TV folder").fill(MEDIA);
+  await page.getByRole("button", { name: "Save TV" }).click();
   await page.getByText("Added 5 files").waitFor();
+  await page.getByRole("button", { name: "Move TV up" }).click();
+  await page.waitForFunction(() => document.querySelector("nav").children[1].textContent === "TV");
+  ok("web: libraries can be reordered", true);
+  await page.screenshot({ path: `${shots}/web-settings.png` });
+  await nav.filter({ hasText: "TV" }).click();
   await browseAndPlay(page, "web");
 
   await page.reload();

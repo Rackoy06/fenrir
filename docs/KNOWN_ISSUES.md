@@ -22,3 +22,7 @@
 - No Content-Security-Policy yet (the UI uses `document::eval`).
 - No device list, session revocation by admin, or backup tooling.
 - Preferences are not stored yet (ADR 0004 describes the model).
+
+- A library has one folder.
+- Arrow keys move within the poster grid only; the sidebar needs Tab, a pointer
+  or touch.

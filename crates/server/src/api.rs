@@ -4,7 +4,7 @@ use crate::{auth, scan};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use fenrir_domain::api::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -164,6 +164,9 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/users", post(create_user))
         .route("/api/libraries", get(libraries).post(add_library))
+        .route("/api/libraries/layout", put(set_layout))
+        .route("/api/libraries/{id}", delete(remove_library))
+        .route("/api/libraries/{id}/folder", put(set_folder))
         .route("/api/libraries/{id}/scan", post(scan_library))
         .route("/api/items", get(items))
         .route("/api/series", get(series))
@@ -379,43 +382,162 @@ async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Libr
     let db = app.db();
     let rows = db
         .prepare(
-            "SELECT id, name FROM libraries WHERE ?2 OR id IN
-             (SELECT library_id FROM user_libraries WHERE user_id = ?1) ORDER BY name",
+            "SELECT l.id, l.name, l.kind, l.path, COALESCE(p.hidden, 0)
+             FROM libraries l
+             LEFT JOIN library_prefs p ON p.library_id = l.id AND p.user_id = ?1
+             WHERE ?2 OR l.id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1)
+             ORDER BY p.position IS NULL, p.position,
+                 CASE l.kind WHEN 'movies' THEN 0 WHEN 'tv' THEN 1 WHEN 'anime' THEN 2 ELSE 3 END,
+                 l.name",
         )?
         .query_map(params![user.id, user.is_admin], |r| {
+            let path: String = r.get(3)?;
             Ok(Library {
                 id: r.get(0)?,
                 name: r.get(1)?,
+                kind: r.get(2)?,
+                folder: (user.is_admin && !path.starts_with(NO_FOLDER)).then_some(path),
+                hidden: r.get(4)?,
             })
         })?
         .collect::<Result<_, _>>()?;
     Ok(Json(rows))
 }
 
+/// Marks a library without a folder; real paths are absolute.
+const NO_FOLDER: char = ':';
+
+fn folder(path: &str) -> Reply<String> {
+    std::fs::canonicalize(path.trim())
+        .ok()
+        .filter(|p| p.is_dir())
+        .and_then(|p| p.to_str().map(str::to_owned))
+        .ok_or(Failure(StatusCode::BAD_REQUEST, "not a readable directory"))
+}
+
+const FOLDER_TAKEN: Failure = Failure(StatusCode::CONFLICT, "that directory is already a library");
+
 async fn add_library(
     State(app): State<Shared>,
     _: Admin,
     Json(body): Json<NewLibrary>,
 ) -> Reply<Json<Library>> {
-    let path = std::fs::canonicalize(&body.path)
-        .ok()
-        .filter(|p| p.is_dir())
-        .and_then(|p| p.to_str().map(str::to_owned))
-        .ok_or(Failure(StatusCode::BAD_REQUEST, "not a readable directory"))?;
+    let path = folder(&body.path)?;
     let name = body.name.trim().to_owned();
-    if name.is_empty() {
-        return Err(Failure(StatusCode::BAD_REQUEST, "name is required"));
+    if name.is_empty() || name.len() > 64 {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "name must be 1 to 64 characters",
+        ));
     }
     let db = app.db();
+    let used: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM libraries WHERE name = ?1 COLLATE NOCASE)",
+        [&name],
+        |r| r.get(0),
+    )?;
+    if used {
+        return Err(Failure(StatusCode::CONFLICT, "that name is already used"));
+    }
     db.execute(
         "INSERT INTO libraries (name, path) VALUES (?1, ?2)",
         params![name, path],
     )
-    .map_err(|_| Failure(StatusCode::CONFLICT, "that directory is already a library"))?;
+    .map_err(|_| FOLDER_TAKEN)?;
     Ok(Json(Library {
         id: db.last_insert_rowid(),
         name,
+        kind: "custom".into(),
+        folder: Some(path),
+        hidden: false,
     }))
+}
+
+async fn set_folder(
+    State(app): State<Shared>,
+    _: Admin,
+    UrlPath(id): UrlPath<i64>,
+    Json(body): Json<Folder>,
+) -> Reply<StatusCode> {
+    let path = folder(&body.path)?;
+    let _no_scan_running = app.scanning.lock().await;
+    let changed = app
+        .db()
+        .execute(
+            "UPDATE libraries SET path = ?2 WHERE id = ?1",
+            params![id, path],
+        )
+        .map_err(|_| FOLDER_TAKEN)?;
+    if changed == 0 {
+        return Err(NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Forgets a library's contents. Built-in libraries stay, without a folder.
+/// Nothing on disk is touched.
+async fn remove_library(
+    State(app): State<Shared>,
+    _: Admin,
+    UrlPath(id): UrlPath<i64>,
+) -> Reply<StatusCode> {
+    let _no_scan_running = app.scanning.lock().await;
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    let kind: String = tx
+        .query_row("SELECT kind FROM libraries WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .optional()?
+        .ok_or(NOT_FOUND)?;
+    tx.execute("DELETE FROM items WHERE library_id = ?1", [id])?;
+    tx.execute("DELETE FROM files WHERE library_id = ?1", [id])?;
+    tx.execute(
+        "DELETE FROM editions WHERE id NOT IN (SELECT edition_id FROM files)
+         AND id NOT IN (SELECT edition_id FROM edition_items)",
+        [],
+    )?;
+    if kind == "custom" {
+        tx.execute("DELETE FROM libraries WHERE id = ?1", [id])?;
+    } else {
+        tx.execute(
+            "UPDATE libraries SET path = ':' || kind WHERE id = ?1",
+            [id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_layout(
+    State(app): State<Shared>,
+    user: User,
+    Json(body): Json<Vec<LayoutEntry>>,
+) -> Reply<StatusCode> {
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    tx.execute("DELETE FROM library_prefs WHERE user_id = ?1", [user.id])?;
+    for (position, entry) in body.iter().enumerate() {
+        let added = tx
+            .execute(
+                "INSERT INTO library_prefs (user_id, library_id, position, hidden)
+                 SELECT ?1, id, ?3, ?4 FROM libraries WHERE id = ?2 AND (?5 OR id IN
+                 (SELECT library_id FROM user_libraries WHERE user_id = ?1))",
+                params![
+                    user.id,
+                    entry.id,
+                    position as i64,
+                    entry.hidden,
+                    user.is_admin
+                ],
+            )
+            .map_err(|_| Failure(StatusCode::BAD_REQUEST, "repeated library"))?;
+        if added == 0 {
+            return Err(NOT_FOUND);
+        }
+    }
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn scan_library(
@@ -432,6 +554,9 @@ async fn scan_library(
             })
             .optional()?
             .ok_or(NOT_FOUND)?;
+        if root.starts_with(NO_FOLDER) {
+            return Err(Failure(StatusCode::BAD_REQUEST, "no folder chosen yet"));
+        }
         (PathBuf::from(root), scan::known(&db, id)?)
     };
     let unchanged = std::fs::canonicalize(&root).is_ok_and(|p| p == root);
@@ -506,7 +631,7 @@ async fn items(
 async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesCount>>> {
     let db = app.db();
     let sql = format!(
-        "SELECT i.series, COUNT(DISTINCT i.id), COUNT(DISTINCT CASE WHEN COALESCE(w.watched, 0) = 0 THEN i.id END)
+        "SELECT i.series, COUNT(DISTINCT i.id), COUNT(DISTINCT CASE WHEN COALESCE(w.watched, 0) = 0 THEN i.id END), i.library_id
          {ITEMS} AND {VISIBLE} AND i.series IS NOT NULL
          GROUP BY i.library_id, i.series ORDER BY i.series"
     );
@@ -517,6 +642,7 @@ async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesC
                 series: r.get(0)?,
                 total: r.get(1)?,
                 unwatched: r.get(2)?,
+                library_id: r.get(3)?,
             })
         })?
         .collect::<Result<_, _>>()?;

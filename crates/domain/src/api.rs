@@ -30,6 +30,24 @@ pub struct NewLibrary {
 pub struct Library {
     pub id: i64,
     pub name: String,
+    /// `movies`, `tv`, `anime` (always present) or `custom`.
+    pub kind: String,
+    /// Only sent to administrators. Absent until a folder is chosen.
+    pub folder: Option<String>,
+    /// This user's choice to leave it out of the sidebar and Home.
+    pub hidden: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Folder {
+    pub path: String,
+}
+
+/// One entry of a user's sidebar, sent in display order.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LayoutEntry {
+    pub id: i64,
+    pub hidden: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -45,6 +63,7 @@ pub struct Item {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SeriesCount {
+    pub library_id: i64,
     pub series: String,
     pub total: i64,
     pub unwatched: i64,

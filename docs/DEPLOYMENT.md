@@ -23,7 +23,8 @@ Update with `sudo docker compose pull && sudo docker compose up -d`.
 ## Build from source with Docker Compose
 1. `MEDIA_PATH=/mnt/tank/media FENRIR_BIND_IP=192.168.x.y docker compose -f deploy/compose.yaml up -d --build`
 2. Open port 8940 and create the administrator account.
-3. Add a library with a path **inside the container**, for example `/media/anime`.
+3. In Settings, give each library a folder **inside the container**, for example
+   `/media/anime`.
 
 `PUID`/`PGID` default to 568 (TrueNAS `apps`), as in a linuxserver-style Plex
 service. The container creates and takes ownership of its config folder, then

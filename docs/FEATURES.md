@@ -6,6 +6,7 @@ in its target setting. Anything not listed is not started.
 | Feature | State |
 |---|---|
 | First account becomes admin, Argon2id login, login limiting, logout | Verified (unit/API tests) |
+| Default Movies, TV and Anime libraries, custom libraries, per-user order and hiding, sidebar and Settings | Verified (API and end-to-end tests) |
 | Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |
 | Direct file streaming with ranges and revocable tickets | Verified |

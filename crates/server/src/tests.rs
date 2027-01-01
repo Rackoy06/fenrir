@@ -94,7 +94,7 @@ impl Server {
                 "POST",
                 "/api/libraries",
                 token,
-                json!({"name": "TV", "path": path}),
+                json!({"name": "Shows", "path": path}),
             )
             .await;
         assert_eq!(status, StatusCode::OK);
@@ -379,4 +379,47 @@ async fn replaced_file_keeps_watched_but_not_resume_position() {
         ),
         (Some(id), Some(true), Some(0))
     );
+}
+
+#[tokio::test]
+async fn default_libraries_can_be_filled_reordered_and_cleared() {
+    let s = server();
+    let token = s.admin().await;
+    let list = || s.call("GET", "/api/libraries", &token, Value::Null);
+    let names = |v: &Value| -> Vec<String> {
+        let all = v.as_array().unwrap().iter();
+        all.map(|l| l["name"].as_str().unwrap().into()).collect()
+    };
+    let (_, first) = list().await;
+    assert_eq!(names(&first), ["Movies", "TV", "Anime"]);
+    assert_eq!(first[0]["folder"], Value::Null);
+    let tv = first[1]["id"].as_i64().unwrap();
+
+    s.write("Show/e1.mkv", b"episode one");
+    let folder = format!("/api/libraries/{tv}/folder");
+    let body = json!({"path": s.media.path()});
+    let (status, _) = s.call("PUT", &folder, &token, body).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(s.scan(&token, tv).await["added"], 1);
+
+    let layout: Vec<Value> = [2, 1, 0]
+        .iter()
+        .map(|&i| json!({"id": first[i]["id"], "hidden": i == 0}))
+        .collect();
+    let (status, _) = s
+        .call("PUT", "/api/libraries/layout", &token, json!(layout))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, after) = list().await;
+    assert_eq!(names(&after), ["Anime", "TV", "Movies"]);
+    assert_eq!(after[2]["hidden"], true);
+
+    let url = format!("/api/libraries/{tv}");
+    let (status, _) = s.call("DELETE", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(s.items(&token).await.is_empty());
+    let (_, cleared) = list().await;
+    assert_eq!(names(&cleared), ["Anime", "TV", "Movies"]);
+    assert_eq!(cleared[1]["folder"], Value::Null);
+    assert!(s.media.path().join("Show/e1.mkv").exists());
 }

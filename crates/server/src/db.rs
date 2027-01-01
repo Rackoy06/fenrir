@@ -3,7 +3,8 @@
 use rusqlite::Connection;
 use std::path::Path;
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE users (
     id INTEGER PRIMARY KEY,
     username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -59,7 +60,33 @@ CREATE TABLE resume (
     position_ms INTEGER NOT NULL,
     PRIMARY KEY (user_id, edition_id)
 );
-"#];
+"#,
+    // Movies, TV and Anime always exist. A path beginning with ':' means no folder
+    // has been chosen yet (real paths are absolute), which avoids rebuilding the
+    // table and cascading its rows away.
+    r#"
+ALTER TABLE libraries ADD COLUMN kind TEXT NOT NULL DEFAULT 'custom';
+UPDATE libraries SET kind = 'movies', name = 'Movies'
+    WHERE id = (SELECT MIN(id) FROM libraries WHERE lower(name) = 'movies');
+UPDATE libraries SET kind = 'tv', name = 'TV'
+    WHERE id = (SELECT MIN(id) FROM libraries WHERE lower(name) = 'tv');
+UPDATE libraries SET kind = 'anime', name = 'Anime'
+    WHERE id = (SELECT MIN(id) FROM libraries WHERE lower(name) = 'anime');
+INSERT INTO libraries (name, path, kind) SELECT 'Movies', ':movies', 'movies'
+    WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE kind = 'movies');
+INSERT INTO libraries (name, path, kind) SELECT 'TV', ':tv', 'tv'
+    WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE kind = 'tv');
+INSERT INTO libraries (name, path, kind) SELECT 'Anime', ':anime', 'anime'
+    WHERE NOT EXISTS (SELECT 1 FROM libraries WHERE kind = 'anime');
+CREATE TABLE library_prefs (
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    library_id INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    hidden INTEGER NOT NULL,
+    PRIMARY KEY (user_id, library_id)
+);
+"#,
+];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     migrate(Connection::open(path)?)
@@ -82,4 +109,41 @@ fn migrate(mut conn: Connection) -> rusqlite::Result<Connection> {
         tx.commit()?;
     }
     Ok(conn)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upgrading_keeps_existing_libraries_and_history() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(MIGRATIONS[0]).unwrap();
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+             INSERT INTO users VALUES (1, 'a', 'x', 1);
+             INSERT INTO libraries VALUES (1, 'Library', '/media');
+             INSERT INTO libraries VALUES (2, 'anime', '/anime');
+             INSERT INTO items (id, library_id, title) VALUES (1, 1, 'Film');
+             INSERT INTO watched VALUES (1, 1, 1);",
+        )
+        .unwrap();
+        let conn = migrate(conn).unwrap();
+        let all: String = conn
+            .query_row(
+                "SELECT group_concat(name || ':' || kind || ':' || path, ',')
+                 FROM (SELECT * FROM libraries ORDER BY id)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            all,
+            "Library:custom:/media,Anime:anime:/anime,Movies:movies::movies,TV:tv::tv"
+        );
+        let watched: i64 = conn
+            .query_row("SELECT COUNT(*) FROM watched", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(watched, 1);
+    }
 }

@@ -13,8 +13,22 @@ header .wordmark { width: auto; height: 1.6rem; }
 input, button { font: inherit; color: inherit; background: var(--card); border: 1px solid #8886; border-radius: .5rem; padding: .6rem .8rem; }
 button { cursor: pointer; }
 :focus-visible { outline: .22rem solid var(--accent); outline-offset: .15rem; }
-.add { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; }
-.add input { flex: 1 1 16rem; }
+.shell { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 1.5rem; }
+nav { display: flex; flex-direction: column; gap: .3rem; }
+nav button { text-align: left; background: none; border-color: transparent; }
+nav button[aria-current="page"] { background: var(--card); border-color: var(--accent); }
+.settings-link { margin-top: 1rem; }
+.row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
+.row .grow { flex: 1 1 14rem; }
+.libraries { list-style: none; padding: 0; max-width: 48rem; }
+.libraries li { border-bottom: 1px solid #8884; padding: .5rem 0; }
+.libraries strong { flex: 1; }
+@media (max-width: 40rem) {
+  .shell { display: block; }
+  nav { flex-direction: row; overflow-x: auto; padding: .3rem; }
+  nav button { white-space: nowrap; }
+  .settings-link { margin-top: 0; }
+}
 .series { display: flex; flex-wrap: wrap; gap: .8rem; list-style: none; padding: 0; }
 .badge { margin-left: .5rem; padding: .1rem .5rem; border-radius: 1rem; background: var(--accent); color: var(--bg); font-size: .8em; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(8.5rem, 1fr)); gap: 1rem; margin-top: 1rem; }

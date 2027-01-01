@@ -72,9 +72,41 @@ impl Api {
         self.json(Method::POST, "/api/login", Some(body)).await
     }
 
-    pub async fn items(&self) -> Result<Page<Item>, String> {
-        self.json(Method::GET, "/api/items?limit=500", None::<&()>)
+    pub async fn items(&self, library: Option<i64>) -> Result<Page<Item>, String> {
+        let filter = library.map_or(String::new(), |id| format!("&library_id={id}"));
+        let path = format!("/api/items?limit=500{filter}");
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn libraries(&self) -> Result<Vec<Library>, String> {
+        self.json(Method::GET, "/api/libraries", None::<&()>).await
+    }
+
+    pub async fn set_layout(&self, layout: &Vec<LayoutEntry>) -> Result<(), String> {
+        self.send(Method::PUT, "/api/libraries/layout", Some(layout))
             .await
+            .map(drop)
+    }
+
+    pub async fn remove_library(&self, id: i64) -> Result<(), String> {
+        self.send(Method::DELETE, &format!("/api/libraries/{id}"), None::<&()>)
+            .await
+            .map(drop)
+    }
+
+    pub async fn set_folder(&self, id: i64, path: String) -> Result<ScanReport, String> {
+        self.send(
+            Method::PUT,
+            &format!("/api/libraries/{id}/folder"),
+            Some(&Folder { path }),
+        )
+        .await?;
+        self.scan(id).await
+    }
+
+    pub async fn scan(&self, id: i64) -> Result<ScanReport, String> {
+        let path = format!("/api/libraries/{id}/scan");
+        self.json(Method::POST, &path, None::<&()>).await
     }
 
     pub async fn series(&self) -> Result<Vec<SeriesCount>, String> {
@@ -85,12 +117,7 @@ impl Api {
         let added: Library = self
             .json(Method::POST, "/api/libraries", Some(library))
             .await?;
-        self.json(
-            Method::POST,
-            &format!("/api/libraries/{}/scan", added.id),
-            None::<&()>,
-        )
-        .await
+        self.scan(added.id).await
     }
 
     pub async fn stream_url(&self, item: i64) -> Result<String, String> {

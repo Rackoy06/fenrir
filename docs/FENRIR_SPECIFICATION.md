@@ -1265,3 +1265,9 @@ can only be an optional extra for web renderers.
 
 No setup code and no reading server logs. The first account created on a new
 server is its administrator.
+
+## Addendum, 2027-01-01 (owner): libraries
+
+Movies, TV and Anime exist by default, in that order; using any of them is
+optional. Users can reorder them, and more libraries can be added. Libraries are
+managed in Settings, and navigation is a sidebar.

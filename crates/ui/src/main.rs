@@ -4,6 +4,7 @@
 mod api;
 mod brand;
 mod session;
+mod settings;
 
 use api::Api;
 use dioxus::prelude::*;
@@ -14,6 +15,14 @@ use std::rc::Rc;
 
 /// Focusable tiles in display order, keyed by position.
 type Tiles = Signal<BTreeMap<usize, Rc<MountedData>>>;
+
+/// What the main area shows. Kept above the player so that Back returns here.
+#[derive(Clone, Copy, PartialEq)]
+enum View {
+    All,
+    Library(i64),
+    Settings,
+}
 
 fn main() {
     dioxus::launch(app);
@@ -39,13 +48,14 @@ fn app() -> Element {
     });
     let mut playing = use_signal(|| None::<Item>);
     let last_focus = use_signal(|| 0usize);
+    let view = use_signal(|| View::All);
 
     rsx! {
         style { {include_str!("../assets/app.css")} }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
             (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
-            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus } },
+            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus, view } },
         }
     }
 }
@@ -119,31 +129,22 @@ fn Home(
     session: Signal<Option<(Api, Session)>>,
     playing: Signal<Option<Item>>,
     last_focus: Signal<usize>,
+    view: Signal<View>,
 ) -> Element {
-    let mut tiles: Tiles = use_signal(BTreeMap::new);
     let api_signal = use_signal(|| api);
-    let mut items = use_resource(move || async move { api_signal().items().await });
-    let mut series = use_resource(move || async move { api_signal().series().await });
-    let mut path = use_signal(String::new);
-    let mut notice = use_signal(String::new);
-
-    let add = move |event: FormEvent| async move {
-        event.prevent_default();
-        let library = NewLibrary {
-            name: "Library".into(),
-            path: path(),
-        };
-        notice.set("Scanning…".into());
-        match api_signal().add_and_scan(&library).await {
-            Ok(r) => {
-                path.set(String::new());
-                notice.set(format!("Added {} files", r.added));
-            }
-            Err(e) => notice.set(e),
+    let mut libraries = use_resource(move || async move { api_signal().libraries().await });
+    // The view travels with its items, so one library's are never shown as another's.
+    let mut items = use_resource(move || {
+        let shown = view();
+        async move {
+            let library = match shown {
+                View::Library(id) => Some(id),
+                _ => None,
+            };
+            (shown, api_signal().items(library).await)
         }
-        items.restart();
-        series.restart();
-    };
+    });
+    let mut series = use_resource(move || async move { api_signal().series().await });
 
     let mut sign_out = move || {
         session::save(None);
@@ -151,10 +152,111 @@ fn Home(
     };
     // A remembered session may have expired or been revoked.
     use_effect(move || {
-        if matches!(&*items.read(), Some(Err(e)) if e == "sign in required") {
+        if matches!(&*libraries.read(), Some(Err(e)) if e == "sign in required") {
             sign_out();
         }
     });
+
+    let all: Vec<Library> = match &*libraries.read() {
+        Some(Ok(list)) => list.clone(),
+        _ => Vec::new(),
+    };
+    let hidden: Vec<i64> = all.iter().filter(|l| l.hidden).map(|l| l.id).collect();
+    let current = view();
+    let chosen = match current {
+        View::Library(id) => all.iter().find(|l| l.id == id).cloned(),
+        _ => None,
+    };
+    let in_view = move |library: i64| match current {
+        View::Library(id) => id == library,
+        _ => !hidden.contains(&library),
+    };
+    let mut open = move |next: View| {
+        last_focus.set(0);
+        view.set(next);
+    };
+    let page_of = |v: View| if current == v { "page" } else { "false" };
+
+    rsx! {
+        main { class: "home",
+            header {
+                h1 { brand::Wordmark {} }
+                button {
+                    onclick: move |_| async move {
+                        // Signing out locally must work even if the server is unreachable.
+                        let _ = api_signal().logout().await;
+                        sign_out();
+                    },
+                    "Sign out"
+                }
+            }
+            div { class: "shell",
+                nav { "aria-label": "Libraries",
+                    button { "aria-current": page_of(View::All), onclick: move |_| open(View::All), "Home" }
+                    for library in all.iter().filter(|l| !l.hidden).cloned() {
+                        button {
+                            key: "{library.id}",
+                            "aria-current": page_of(View::Library(library.id)),
+                            onclick: move |_| open(View::Library(library.id)),
+                            "{library.name}"
+                        }
+                    }
+                    button { class: "settings-link", "aria-current": page_of(View::Settings), onclick: move |_| open(View::Settings), "Settings" }
+                }
+                section {
+                    if current == View::Settings {
+                        settings::Settings {
+                            api: api_signal(),
+                            is_admin,
+                            libraries: all.clone(),
+                            on_change: move |_| {
+                                libraries.restart();
+                                items.restart();
+                                series.restart();
+                            },
+                        }
+                    } else {
+                        h2 {
+                            match &chosen {
+                                Some(library) => library.name.clone(),
+                                None => "Home".to_string(),
+                            }
+                        }
+                        if let Some(Ok(list)) = &*series.read() {
+                            ul { class: "series",
+                                for s in list.iter().filter(|s| in_view(s.library_id)) {
+                                    li { "{s.series}" span { class: "badge", "{s.unwatched} of {s.total} unwatched" } }
+                                }
+                            }
+                        }
+                        match &*items.read() {
+                            Some((shown, Ok(page))) if *shown == current => {
+                                let list: Vec<Item> = page.items.iter().filter(|i| in_view(i.library_id)).cloned().collect();
+                                let no_folder = is_admin && chosen.as_ref().is_some_and(|l| l.folder.is_none());
+                                rsx! {
+                                    if no_folder {
+                                        p { "No folder yet." }
+                                        button { onclick: move |_| open(View::Settings), "Choose one in Settings" }
+                                    } else if list.is_empty() {
+                                        p { "No media yet." }
+                                    } else {
+                                        Grid { items: list, playing, last_focus }
+                                    }
+                                }
+                            }
+                            Some((shown, Err(e))) if *shown == current => rsx! { p { class: "error", "{e}" } },
+                            _ => rsx! { p { "Loading…" } },
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Grid(items: Vec<Item>, playing: Signal<Option<Item>>, last_focus: Signal<usize>) -> Element {
+    let mut tiles: Tiles = use_signal(BTreeMap::new);
 
     // Arrow keys behave like a television remote.
     let onkeydown = move |event: KeyboardEvent| async move {
@@ -190,58 +292,24 @@ fn Home(
     };
 
     rsx! {
-        main { class: "home", onkeydown,
-            header {
-                h1 { brand::Wordmark {} }
+        div { class: "grid", onkeydown,
+            for (index, item) in items.into_iter().enumerate() {
                 button {
-                    onclick: move |_| async move {
-                        // Signing out locally must work even if the server is unreachable.
-                        let _ = api_signal().logout().await;
-                        sign_out();
-                    },
-                    "Sign out"
-                }
-            }
-            if is_admin {
-                form { class: "add", onsubmit: add,
-                    input { placeholder: "Media folder on the server", value: "{path}", oninput: move |e| path.set(e.value()) }
-                    button { r#type: "submit", "Add library" }
-                    span { role: "status", "{notice}" }
-                }
-            }
-            if let Some(Ok(list)) = &*series.read() {
-                ul { class: "series",
-                    for s in list.iter() {
-                        li { "{s.series}" span { class: "badge", "{s.unwatched} of {s.total} unwatched" } }
-                    }
-                }
-            }
-            match &*items.read() {
-                None => rsx! { p { "Loading…" } },
-                Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
-                Some(Ok(page)) if page.items.is_empty() => rsx! { p { "No media yet." } },
-                Some(Ok(page)) => rsx! {
-                    div { class: "grid",
-                        for (index, item) in page.items.clone().into_iter().enumerate() {
-                            button {
-                                key: "{item.id}",
-                                class: "tile",
-                                onmounted: move |event| async move {
-                                    tiles.write().insert(index, event.data());
-                                    // Returning from the player restores the same tile.
-                                    if index == *last_focus.peek() {
-                                        let _ = event.data().set_focus(true).await;
-                                    }
-                                },
-                                onfocus: move |_| last_focus.set(index),
-                                onclick: move |_| playing.set(Some(item.clone())),
-                                strong { "{item.title}" }
-                                if let Some(name) = &item.series { small { "{name}" } }
-                                if item.watched { em { "Watched" } } else if item.position_ms > 0 { em { "In progress" } }
-                            }
+                    key: "{item.id}",
+                    class: "tile",
+                    onmounted: move |event| async move {
+                        tiles.write().insert(index, event.data());
+                        // Returning from the player restores the same tile.
+                        if index == *last_focus.peek() {
+                            let _ = event.data().set_focus(true).await;
                         }
-                    }
-                },
+                    },
+                    onfocus: move |_| last_focus.set(index),
+                    onclick: move |_| playing.set(Some(item.clone())),
+                    strong { "{item.title}" }
+                    if let Some(name) = &item.series { small { "{name}" } }
+                    if item.watched { em { "Watched" } } else if item.position_ms > 0 { em { "In progress" } }
+                }
             }
         }
     }
