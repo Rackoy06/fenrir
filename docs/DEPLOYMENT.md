@@ -8,7 +8,7 @@ Two separate products:
 | **Fenrir** | client download for PCs and devices | browsing and playback only: no server, database, scanner or server mode |
 
 ## NAS: use the published image
-CI publishes `ghcr.io/rackoy06/fenrir-server` (private, x86-64) after the tests
+CI publishes `ghcr.io/rackoy06/fenrir-server` (x86-64) after the tests
 pass. Nothing is compiled on the NAS.
 
 1. On GitHub: Settings, Developer settings, Personal access tokens, **Tokens

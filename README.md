@@ -7,3 +7,15 @@ Self-hosted media server and player. Early development: **not ready for real use
 
 Start with [the specification](docs/FENRIR_SPECIFICATION.md), [features](docs/FEATURES.md),
 [known issues](docs/KNOWN_ISSUES.md) and [deployment](docs/DEPLOYMENT.md).
+
+## Licence
+Free and open source.
+
+| Part | Licence |
+|---|---|
+| `crates/server`, `crates/anime` | [GPL-3.0-or-later](LICENSE) |
+| `crates/domain`, `crates/client`, `crates/ui` | [MPL-2.0](LICENSE-MPL-2.0) |
+| Everything else in this repository | GPL-3.0-or-later |
+
+The anime grouping rules are reimplemented from
+[Shoko Relay](https://github.com/natyusha/ShokoRelay) (GPL-3.0).

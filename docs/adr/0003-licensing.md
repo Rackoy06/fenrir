@@ -1,6 +1,6 @@
 # ADR 0003: licences
 
-Status: proposed. **Owner should confirm before anything is published.**
+Status: applied when the owner made the repository public (2027-01-01).
 
 - Server-only crates (`fenrir-server`, `fenrir-anime`): GPL-3.0-or-later.
 - Client and shared crates (`fenrir-domain`, `fenrir-client`, `fenrir-ui`):
