@@ -224,6 +224,14 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
                     }
                 }
             }
+            if let Some(Ok(status)) = status() {
+                if status.total > 0 {
+                    p { "{status.with_posters} of {status.total} films and shows have posters." }
+                }
+                if let Some(why) = status.problem {
+                    p { class: "error", "The last fetch failed: {why}. Press Scan on a library to try again." }
+                }
+            }
             p { class: "notice", role: "status", "{notice}" }
             p { class: "attribution",
                 img { src: "{logo}", alt: "The Movie Database (TMDB)" }
@@ -293,7 +301,10 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
             button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(), "Edit" }
         }
         if library.scanning {
-            p { class: "notice", "Scanning… new items appear when it finishes." }
+            p { class: "notice", "Scanning… posters appear as they arrive." }
+        }
+        if library.media == "other" && !library.folders.is_empty() {
+            p { class: "notice", "No posters: press Edit and choose Movies, TV or Anime as the type." }
         }
         if !notice().is_empty() {
             p { class: "notice", role: "status", "{notice}" }

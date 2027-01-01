@@ -154,6 +154,7 @@ pub struct Details {
     pub show: Option<String>,
     /// Organised by Shoko, so there is no match to change here.
     pub shoko: bool,
+    pub genres: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -186,10 +187,15 @@ pub struct MatchChoice {
 }
 
 /// Which TMDB keys the server has. The keys themselves are never sent.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct KeyStatus {
     pub built_in: bool,
     pub own: bool,
+    /// Why the last fetch stopped short.
+    pub problem: Option<String>,
+    /// Films and shows that have a poster, out of all that could.
+    pub with_posters: i64,
+    pub total: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

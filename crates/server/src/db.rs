@@ -164,6 +164,13 @@ ALTER TABLE item_meta ADD COLUMN season_title TEXT;
 ALTER TABLE item_meta ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE show_meta ADD COLUMN edited INTEGER NOT NULL DEFAULT 0;
 "#,
+    // For recommendations. Both are comma-separated; NULL means never asked.
+    r#"
+ALTER TABLE item_meta ADD COLUMN genres TEXT;
+ALTER TABLE item_meta ADD COLUMN similar TEXT;
+ALTER TABLE show_meta ADD COLUMN genres TEXT;
+ALTER TABLE show_meta ADD COLUMN similar TEXT;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

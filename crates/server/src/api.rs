@@ -38,6 +38,8 @@ pub struct App {
     conversions: Mutex<HashMap<String, play::Conversion>>,
     /// Where converted files are written.
     transcode_dir: PathBuf,
+    /// Why the last metadata fetch stopped short, for Settings.
+    pub(crate) problem: Mutex<Option<String>>,
     /// One library's metadata is fetched at a time.
     pub(crate) fetching: tokio::sync::Mutex<()>,
     pub(crate) tmdb: tmdb::Config,
@@ -67,6 +69,7 @@ impl App {
             conversions: Default::default(),
             transcode_dir,
             fetching: Default::default(),
+            problem: Default::default(),
             tmdb,
             artwork_dir,
             hashing: Arc::new(tokio::sync::Semaphore::new(2)),

@@ -324,6 +324,8 @@ struct SeriesInfo {
     group: i64,
     air_date: Option<String>,
     cast: Vec<Person>,
+    /// Shoko ids of series AniDB users call similar or related.
+    similar: Vec<i64>,
     /// By Shoko episode id.
     episodes: HashMap<i64, EpisodeInfo>,
 }
@@ -394,6 +396,19 @@ async fn series_info(client: &Client, library: i64, id: i64) -> Result<SeriesInf
                 picture: picture(library, &e["Images"]["Backdrops"])
                     .or_else(|| picture(library, &e["Images"]["Thumbnails"])),
             },
+        );
+    }
+
+    // Recommendations are not worth failing over either.
+    for list_of in ["Similar", "Related"] {
+        let found = client
+            .get(&format!("/api/v3/Series/{id}/AniDB/{list_of}"))
+            .await
+            .unwrap_or_default();
+        info.similar.extend(
+            list(&found)
+                .iter()
+                .filter_map(|a| a["ShokoID"].as_i64().filter(|id| *id > 0)),
         );
     }
 
@@ -621,7 +636,23 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
             params![library, key],
         )?;
     }
+    // Which show each series ended up in, to turn suggestions into shows.
+    let home: HashMap<i64, &str> = layout
+        .items
+        .iter()
+        .map(|p| (i64::from(p.at.series_id), p.show.as_str()))
+        .collect();
     for show in &layout.shows {
+        let mut similar: Vec<&str> = home
+            .iter()
+            .filter(|(_, key)| **key == show.key)
+            .filter_map(|(series, _)| layout.series.get(series))
+            .flat_map(|s| &s.similar)
+            .filter_map(|other| home.get(other).copied())
+            .filter(|key| *key != show.key)
+            .collect();
+        similar.sort_unstable();
+        similar.dedup();
         let main = layout.series.get(&show.main);
         let poster = show
             .poster
@@ -632,10 +663,11 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
             .or_else(|| main.map(|s| &s.overview));
         tx.execute(
             "INSERT INTO show_meta (library_id, series, tmdb_id, title, year, overview, poster,
-                 rating, cast_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 rating, cast_json, similar)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (library_id, series) DO UPDATE SET tmdb_id = excluded.tmdb_id,
                  poster = excluded.poster, rating = excluded.rating, cast_json = excluded.cast_json,
+                 similar = excluded.similar,
                  title = CASE WHEN edited THEN title ELSE excluded.title END,
                  year = CASE WHEN edited THEN year ELSE excluded.year END,
                  overview = CASE WHEN edited THEN overview ELSE excluded.overview END",
@@ -649,6 +681,7 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
                 poster,
                 main.and_then(|s| s.rating),
                 main.map(|s| serde_json::to_string(&s.cast).unwrap_or_default()),
+                similar.join(","),
             ],
         )?;
     }

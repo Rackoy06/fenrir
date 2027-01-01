@@ -178,7 +178,9 @@ fn Home(
                 matches!(&*libraries.peek(), Some(Ok(l)) if l.iter().any(|l| l.scanning));
             if scanning {
                 libraries.restart();
-            } else if was_scanning {
+            }
+            // Posters appear as they arrive, not only once everything is done.
+            if scanning || was_scanning {
                 items.restart();
             }
             was_scanning = scanning;

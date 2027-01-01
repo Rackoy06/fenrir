@@ -681,6 +681,8 @@ async fn fake_tmdb() -> String {
         let film = |id, title: &str| {
             json!({"id": id, "title": title, "release_date": "1999-03-30",
                    "overview": "A film.", "poster_path": "/film.jpg", "vote_average": 8.2,
+                   "genres": [{"name": "Action"}],
+                   "recommendations": {"results": [{"id": 3 - id}]},
                    "credits": {"cast": [
                        {"name": "Keanu", "character": "Neo", "profile_path": "/neo.jpg"}]}})
         };
@@ -688,6 +690,9 @@ async fn fake_tmdb() -> String {
         let reply = match request.uri().path() {
             "/search/movie" if wanted == Some("The Matrix") => {
                 json!({"results": [film(1, "The Matrix"), film(2, "The Matrix Reloaded")]})
+            }
+            "/search/movie" if wanted == Some("The Matrix Reloaded") => {
+                json!({"results": [film(2, "The Matrix Reloaded")]})
             }
             "/movie/1" => film(1, "The Matrix"),
             "/movie/2" => film(2, "The Matrix Reloaded"),
@@ -859,7 +864,11 @@ async fn only_a_working_key_is_saved_and_it_is_never_returned() {
     let (status, _) = s.call("PUT", url, &token, json!({"key": "test-key"})).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (_, state) = s.call("GET", url, &token, Value::Null).await;
-    assert_eq!(state, json!({"built_in": true, "own": true}));
+    assert_eq!(
+        (&state["built_in"], &state["own"]),
+        (&json!(true), &json!(true))
+    );
+    assert!(!state.to_string().contains("test-key"));
 }
 
 /// Stands in for Shoko: one group of two series, each with one recognised file.
@@ -1026,4 +1035,28 @@ async fn a_linked_library_follows_shokos_groups() {
     s.call("DELETE", &url, &token, Value::Null).await;
     s.settled(&token).await;
     assert_eq!(s.titles(&token, "group=true").await, ["A", "B", "Unknown"]);
+}
+
+#[tokio::test]
+async fn recommendations_come_from_the_library() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("The Matrix.mkv", b"one");
+    s.write("The Matrix Reloaded.mkv", b"two!");
+    s.write("Home Video.mkv", b"three");
+    s.fetched(&token, "movies").await;
+
+    let first = s.items(&token).await[1]["id"].clone();
+    let url = format!("/api/details/similar?item={first}");
+    let (_, similar) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!(similar.as_array().unwrap().len(), 1);
+    assert_eq!(similar[0]["title"], "The Matrix Reloaded");
+    let (_, state) = s
+        .call("GET", "/api/metadata/key", &token, Value::Null)
+        .await;
+    assert_eq!(
+        (&state["with_posters"], &state["total"]),
+        (&json!(2), &json!(3))
+    );
+    assert_eq!(state["problem"], Value::Null);
 }

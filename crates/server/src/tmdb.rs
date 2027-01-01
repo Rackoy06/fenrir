@@ -41,6 +41,9 @@ pub struct Found {
     pub rating: Option<f64>,
     /// Filled only when asked for by id.
     pub cast: Vec<Person>,
+    /// Also only by id: genres, and TMDB's ids of similar things.
+    pub genres: Vec<String>,
+    pub similar: Vec<i64>,
 }
 
 /// How many of the cast are kept.
@@ -119,6 +122,18 @@ fn found(value: &Value) -> Option<Found> {
         poster: image_name(text("poster_path")).or_else(|| image_name(text("still_path"))),
         rating: value["vote_average"].as_f64().filter(|r| *r > 0.0),
         cast: cast(value),
+        genres: value["genres"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|g| Some(g["name"].as_str()?.replace(',', " ")))
+            .collect(),
+        similar: value["recommendations"]["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|r| r["id"].as_i64())
+            .collect(),
     })
 }
 
@@ -217,8 +232,8 @@ impl Client {
 
     pub async fn by_id(&self, kind: Kind, id: i64) -> Result<Option<Found>, Error> {
         let (path, credits) = match kind {
-            Kind::Movie => (format!("/movie/{id}"), "credits"),
-            Kind::Tv => (format!("/tv/{id}"), "aggregate_credits"),
+            Kind::Movie => (format!("/movie/{id}"), "credits,recommendations"),
+            Kind::Tv => (format!("/tv/{id}"), "aggregate_credits,recommendations"),
         };
         let query = [("append_to_response", credits.to_owned())];
         Ok(self.get(&path, &query).await?.as_ref().and_then(found))

@@ -20,8 +20,34 @@ pub fn routes() -> Router<Shared> {
         .route("/api/details/refresh", post(refresh))
         .route("/api/details/matches", get(matches))
         .route("/api/details/match", post(choose))
+        .route("/api/details/similar", get(similar))
         .route("/api/artwork/{name}", get(artwork))
         .route("/api/metadata/key", get(key_status).put(save_key))
+}
+
+fn report(app: &Shared, problem: Option<String>) {
+    *app.problem.lock().unwrap_or_else(|e| e.into_inner()) = problem;
+}
+
+/// One failed request must not stop a whole library, but a server that is not
+/// answering should not be asked a thousand times.
+#[derive(Default)]
+struct Failures(u32);
+
+impl Failures {
+    fn check<T>(&mut self, result: Result<T, Error>) -> Result<Option<T>, Error> {
+        match result {
+            Ok(value) => {
+                self.0 = 0;
+                Ok(Some(value))
+            }
+            Err(Error::Unreachable) if self.0 < 4 => {
+                self.0 += 1;
+                Ok(None)
+            }
+            Err(e) => Err(e),
+        }
+    }
 }
 
 fn client(app: &Shared) -> Result<Client, Error> {
@@ -88,9 +114,11 @@ pub async fn fetch_library(app: &Shared, library: i64) {
         Some(media) if is_shows(media) => fetch_shows(app, &client, library).await,
         _ => Ok(()),
     };
-    if let Err(e) = result {
-        eprintln!("metadata for library {library}: {}", e.message());
+    let problem = result.err().map(|e| e.message().to_owned());
+    if let Some(problem) = &problem {
+        eprintln!("metadata for library {library}: {problem}");
     }
+    report(app, problem);
 }
 
 /// Items with no metadata yet: id, file name without extension, top folder.
@@ -123,10 +151,36 @@ async fn find_film(
 
 async fn fetch_films(app: &Shared, client: &Client, library: i64) -> Result<(), Error> {
     let items = unknown_films(&app.db(), library).unwrap_or_default();
+    let mut failures = Failures::default();
     for (id, file, folder) in items {
-        let found = find_film(client, &file, folder.as_deref()).await?;
+        let result = find_film(client, &file, folder.as_deref()).await;
+        let Some(found) = failures.check(result)? else {
+            continue;
+        };
         // "Nothing found" is recorded too, so it is not asked again every scan.
         let _ = store_item(&app.db(), id, found.as_ref(), None, false);
+    }
+    // Matches made before genres were kept.
+    let old: Vec<(i64, i64)> = app
+        .db()
+        .prepare(
+            "SELECT i.id, m.tmdb_id FROM items i JOIN item_meta m ON m.item_id = i.id
+             WHERE i.library_id = ?1 AND m.source IS NULL AND m.tmdb_id IS NOT NULL
+               AND m.genres IS NULL",
+        )
+        .and_then(|mut s| {
+            s.query_map([library], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    for (item, id) in old {
+        let Some(found) = failures.check(client.by_id(Kind::Movie, id).await)? else {
+            continue;
+        };
+        let _ = app.db().execute(
+            "UPDATE item_meta SET genres = ?2, similar = ?3 WHERE item_id = ?1",
+            params![item, genres(found.as_ref()), similar_ids(found.as_ref())],
+        );
     }
     Ok(())
 }
@@ -141,10 +195,38 @@ async fn fetch_shows(app: &Shared, client: &Client, library: i64) -> Result<(), 
         )
         .and_then(|mut s| s.query_map([library], |r| r.get(0))?.collect())
         .unwrap_or_default();
+    let mut failures = Failures::default();
     for series in new {
         let (title, year) = tmdb::title_and_year(&series);
-        let found = client.best(Kind::Tv, &title, year).await?;
+        let Some(found) = failures.check(client.best(Kind::Tv, &title, year).await)? else {
+            continue;
+        };
         let _ = store_show(&app.db(), library, &series, found.as_ref(), false);
+    }
+    let old: Vec<(String, i64)> = app
+        .db()
+        .prepare(
+            "SELECT series, tmdb_id FROM show_meta WHERE library_id = ?1 AND tmdb_id IS NOT NULL
+             AND genres IS NULL AND series NOT LIKE 'shoko:%'",
+        )
+        .and_then(|mut s| {
+            s.query_map([library], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect()
+        })
+        .unwrap_or_default();
+    for (series, id) in old {
+        let Some(found) = failures.check(client.by_id(Kind::Tv, id).await)? else {
+            continue;
+        };
+        let _ = app.db().execute(
+            "UPDATE show_meta SET genres = ?3, similar = ?4 WHERE library_id = ?1 AND series = ?2",
+            params![
+                library,
+                series,
+                genres(found.as_ref()),
+                similar_ids(found.as_ref())
+            ],
+        );
     }
     fetch_episodes(app, client, library, None).await
 }
@@ -202,12 +284,13 @@ fn store_item(
 ) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO item_meta (item_id, tmdb_id, title, year, overview, poster, season, episode,
-             rating, cast_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11)
+             rating, cast_json, genres, similar)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, ?13)
          ON CONFLICT (item_id) DO UPDATE SET tmdb_id = excluded.tmdb_id, title = excluded.title,
              year = excluded.year, overview = excluded.overview, poster = excluded.poster,
              season = excluded.season, episode = excluded.episode, rating = excluded.rating,
-             cast_json = excluded.cast_json, edited = 0
+             cast_json = excluded.cast_json, genres = excluded.genres, similar = excluded.similar,
+             edited = 0
          WHERE ?9 OR (item_meta.tmdb_id IS NULL AND item_meta.title IS NULL)",
         params![
             item,
@@ -221,9 +304,31 @@ fn store_item(
             replace,
             found.and_then(|f| f.rating),
             found.map(cast_json),
+            genres(found),
+            similar_ids(found),
         ],
     )?;
     Ok(())
+}
+
+/// Empty, not NULL, when there are none, so it is not asked again.
+fn genres(found: Option<&Found>) -> Option<String> {
+    found.map(|f| f.genres.join(","))
+}
+
+fn similar_ids(found: Option<&Found>) -> Option<String> {
+    found.map(|f| {
+        let ids: Vec<String> = f.similar.iter().map(i64::to_string).collect();
+        ids.join(",")
+    })
+}
+
+fn split(list: Option<String>) -> Vec<String> {
+    let list = list.unwrap_or_default();
+    list.split(',')
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .collect()
 }
 
 fn cast_json(found: &Found) -> String {
@@ -239,11 +344,12 @@ fn store_show(
 ) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO show_meta (library_id, series, tmdb_id, title, year, overview, poster,
-             rating, cast_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9, ?10)
+             rating, cast_json, genres, similar)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9, ?10, ?11, ?12)
          ON CONFLICT (library_id, series) DO UPDATE SET tmdb_id = excluded.tmdb_id,
              title = excluded.title, year = excluded.year, overview = excluded.overview,
-             poster = excluded.poster, rating = excluded.rating, cast_json = excluded.cast_json, edited = 0
+             poster = excluded.poster, rating = excluded.rating, cast_json = excluded.cast_json, genres = excluded.genres, similar = excluded.similar,
+             edited = 0
          WHERE ?8",
         params![
             library,
@@ -256,6 +362,8 @@ fn store_show(
             replace,
             found.and_then(|f| f.rating),
             found.map(cast_json),
+            genres(found),
+            similar_ids(found),
         ],
     )?;
     Ok(())
@@ -345,6 +453,8 @@ struct Stored {
     poster: Option<String>,
     rating: Option<f64>,
     cast: Vec<Person>,
+    genres: Vec<String>,
+    similar: Vec<String>,
 }
 
 fn stored(db: &Connection, subject: &Subject) -> rusqlite::Result<Stored> {
@@ -360,9 +470,12 @@ fn stored(db: &Connection, subject: &Subject) -> rusqlite::Result<Stored> {
                 .get::<_, Option<String>>(6)?
                 .and_then(|json| serde_json::from_str(&json).ok())
                 .unwrap_or_default(),
+            genres: split(r.get(7)?),
+            similar: split(r.get(8)?),
         })
     };
-    const COLUMNS: &str = "SELECT tmdb_id, title, year, overview, poster, rating, cast_json";
+    const COLUMNS: &str =
+        "SELECT tmdb_id, title, year, overview, poster, rating, cast_json, genres, similar";
     let row = match subject {
         Subject::Show { library, series } => db
             .query_row(
@@ -401,6 +514,7 @@ async fn details(
         let name = series.clone();
         let of_show = self::stored(&db, &Subject::Show { library, series })?;
         stored.cast = of_show.cast;
+        stored.genres = of_show.genres;
         show = Some(of_show.title.unwrap_or(name));
     }
     let shoko = match &subject {
@@ -440,6 +554,7 @@ async fn details(
         watched,
         show,
         shoko,
+        genres: stored.genres,
     }))
 }
 
@@ -688,6 +803,129 @@ async fn choose(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// How many recommendations are shown.
+const SIMILAR: usize = 12;
+
+/// Something in the library that might be recommended.
+struct Candidate {
+    item: Item,
+    id: Option<i64>,
+    genres: Vec<String>,
+}
+
+/// What else in the library is like this: what TMDB or Shoko suggests first,
+/// then whatever shares the most genres.
+async fn similar(
+    State(app): State<Shared>,
+    user: User,
+    Query(target): Query<Target>,
+) -> Reply<Json<Vec<Item>>> {
+    let db = app.db();
+    let subject = subject(&db, &user, &target)?;
+    let source = stored(&db, &subject)?;
+    let films = matches!(subject, Subject::Film { .. });
+    if !films && !matches!(subject, Subject::Show { .. }) {
+        return Ok(Json(Vec::new()));
+    }
+    const VISIBLE: &str = "(EXISTS (SELECT 1 FROM users WHERE id = ?1 AND is_admin)
+        OR i.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1))";
+    const PRESENT: &str = "EXISTS (SELECT 1 FROM edition_items ei JOIN files f
+        ON f.edition_id = ei.edition_id WHERE ei.item_id = i.id AND f.present)";
+    let sql = if films {
+        format!(
+            "SELECT i.id, i.library_id, COALESCE(m.title, i.title), NULL, m.poster, m.year,
+               COALESCE((SELECT watched FROM watched WHERE user_id = ?1 AND item_id = i.id), 0),
+               0, 0, m.tmdb_id, m.genres
+             FROM items i JOIN libraries l ON l.id = i.library_id AND l.media = 'movies'
+             JOIN item_meta m ON m.item_id = i.id
+             WHERE {VISIBLE} AND {PRESENT}"
+        )
+    } else {
+        format!(
+            "SELECT MIN(i.id), i.library_id, COALESCE(s.title, s.series), s.series, s.poster,
+               s.year, 0, COUNT(*),
+               SUM(NOT COALESCE((SELECT watched FROM watched
+                   WHERE user_id = ?1 AND item_id = i.id), 0)),
+               s.tmdb_id, s.genres
+             FROM items i JOIN libraries l ON l.id = i.library_id AND l.media IN ('tv', 'anime')
+             LEFT JOIN item_meta m ON m.item_id = i.id
+             JOIN show_meta s ON s.library_id = i.library_id
+               AND s.series = COALESCE(m.show, i.series)
+             WHERE {VISIBLE} AND {PRESENT}
+             GROUP BY s.library_id, s.series"
+        )
+    };
+    let candidates: Vec<Candidate> = db
+        .prepare(&sql)?
+        .query_map([user.id], |r| {
+            let watched: bool = r.get(6)?;
+            let episodes: i64 = r.get(7)?;
+            let unwatched: i64 = r.get(8)?;
+            Ok(Candidate {
+                item: Item {
+                    id: r.get(0)?,
+                    library_id: r.get(1)?,
+                    title: r.get(2)?,
+                    series: r.get(3)?,
+                    poster: r.get(4)?,
+                    year: r.get(5)?,
+                    watched,
+                    episodes,
+                    unwatched,
+                    position_ms: 0,
+                    season: None,
+                    episode: None,
+                    season_title: None,
+                },
+                id: r.get(9)?,
+                genres: split(r.get(10)?),
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+
+    // Never itself, and not the same film twice.
+    let own = |c: &Candidate| match &subject {
+        Subject::Show { library, series } => {
+            c.item.library_id == *library && c.item.series.as_ref() == Some(series)
+        }
+        Subject::Film { item, .. } => {
+            c.item.id == *item || (source.tmdb_id.is_some() && c.id == source.tmdb_id)
+        }
+        _ => false,
+    };
+    let suggested = |c: &Candidate| match &c.item.series {
+        // Shoko's suggestions are show keys; TMDB's are its own ids.
+        Some(key) if key.starts_with("shoko:") => source.similar.contains(key),
+        _ => {
+            c.id.is_some_and(|id| source.similar.contains(&id.to_string()))
+        }
+    };
+    let mut scored: Vec<(usize, Item)> = candidates
+        .into_iter()
+        .filter(|c| !own(c))
+        .filter_map(|c| {
+            let shared = c
+                .genres
+                .iter()
+                .filter(|g| source.genres.contains(g))
+                .count();
+            let enough = shared >= source.genres.len().clamp(1, 2);
+            let score = if suggested(&c) {
+                100 + shared
+            } else if enough {
+                shared
+            } else {
+                return None;
+            };
+            Some((score, c.item))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.title.cmp(&b.1.title)));
+    Ok(Json(
+        scored.into_iter().take(SIMILAR).map(|(_, i)| i).collect(),
+    ))
+}
+
 /// Posters, fetched once and then served from disk. Only images already named
 /// by the library are fetched. No sign-in: an image element cannot send one,
 /// and the names are TMDB's public ones.
@@ -748,9 +986,33 @@ async fn artwork(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> R
 }
 
 async fn key_status(State(app): State<Shared>, _: Admin) -> Reply<Json<KeyStatus>> {
+    let db = app.db();
+    // Films by item, shows once each; "other" libraries never get posters.
+    let (with_posters, total) = db.query_row(
+        "WITH titles AS (
+           SELECT m.poster FROM items i JOIN libraries l ON l.id = i.library_id
+             LEFT JOIN item_meta m ON m.item_id = i.id WHERE l.media = 'movies'
+           UNION ALL
+           SELECT s.poster FROM (
+             SELECT DISTINCT i.library_id AS library, COALESCE(m.show, i.series) AS series
+             FROM items i JOIN libraries l ON l.id = i.library_id
+             LEFT JOIN item_meta m ON m.item_id = i.id
+             WHERE l.media IN ('tv', 'anime') AND COALESCE(m.show, i.series) IS NOT NULL) t
+           LEFT JOIN show_meta s ON s.library_id = t.library AND s.series = t.series
+         ) SELECT COUNT(poster), COUNT(*) FROM titles",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
     Ok(Json(KeyStatus {
         built_in: app.tmdb.key.is_some(),
-        own: own_key(&app.db())?.is_some(),
+        own: own_key(&db)?.is_some(),
+        problem: app
+            .problem
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
+        with_posters,
+        total,
     }))
 }
 
