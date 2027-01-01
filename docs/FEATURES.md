@@ -12,6 +12,7 @@ in its target setting. Anything not listed is not started.
 | Scheduled scanning (hourly by default) | Scan and setting verified; the timer itself is not tested |
 | Library types (movies, TV, anime, other); no type-specific settings work yet | Verified (API tests) |
 | Choose library folders by browsing the server, or paste a path | Verified (API and end-to-end tests) |
+| One tile per show in TV and anime libraries, opening to its episodes (no season level) | Verified (API and end-to-end tests) |
 | Sort by title or date added, unwatched-only filter | Verified (API and end-to-end tests) |
 | Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |

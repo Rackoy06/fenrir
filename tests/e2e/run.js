@@ -29,12 +29,18 @@ async function signIn(page) {
   await page.getByRole("button", { name: /Create account|Sign in/ }).click();
 }
 
-const tilesReady = (page) => page.locator(".tile").nth(4).waitFor();
+const tilesReady = (page) => page.locator(".tile").nth(2).waitFor();
+const openShow = async (page) => {
+  await page.locator(".tile", { hasText: "Aurora Test" }).click();
+  await page.locator(".tile", { hasText: "Aurora S01E03" }).waitFor();
+};
 
 async function browseAndPlay(page, label) {
   await tilesReady(page);
-  ok(`${label}: library lists 5 items`, (await page.locator(".tile").count()) === 5);
+  ok(`${label}: a show is one tile`, (await page.locator(".tile").count()) === 3);
   await page.screenshot({ path: `${shots}/${label}-library.png` });
+  await openShow(page);
+  ok(`${label}: the show opens to its episodes`, (await page.locator(".tile").count()) === 3);
 
   const focused = () => page.evaluate(() => [...document.querySelectorAll(".tile")].indexOf(document.activeElement));
   await page.locator(".tile").first().focus();
@@ -61,7 +67,8 @@ async function browser_(browser) {
   if (PHASE === "restarted") {
     await signIn(page);
     await tilesReady(page);
-    ok("restart: account and library persisted", (await page.locator(".tile").count()) === 5);
+    ok("restart: account and library persisted", (await page.locator(".tile").count()) === 3);
+    await openShow(page);
     ok("restart: watch progress persisted", (await page.locator(".tile em").count()) === 1);
     return;
   }
@@ -110,6 +117,8 @@ async function browser_(browser) {
   await nav.filter({ hasText: "TV" }).click();
   await browseAndPlay(page, "web");
 
+  await page.getByRole("button", { name: "Back" }).click();
+  await page.locator(".tile", { hasText: "Colour Bars" }).waitFor();
   const titles = () => page.locator(".tile strong").allTextContents();
   await page.getByLabel("Sort by").selectOption("title_desc");
   await page.waitForFunction(() => document.querySelector(".tile strong")?.textContent === "Colour Bars");

@@ -16,6 +16,9 @@ use std::rc::Rc;
 /// Focusable tiles in display order, keyed by position.
 type Tiles = Signal<BTreeMap<usize, Rc<MountedData>>>;
 
+/// The show being browsed: its library and name.
+type Show = Option<(i64, String)>;
+
 const SORTS: [(&str, &str); 4] = [
     ("title", "Title A to Z"),
     ("title_desc", "Title Z to A"),
@@ -56,13 +59,14 @@ fn app() -> Element {
     let mut playing = use_signal(|| None::<Item>);
     let last_focus = use_signal(|| 0usize);
     let view = use_signal(|| View::All);
+    let show = use_signal(|| None::<(i64, String)>);
 
     rsx! {
         style { {include_str!("../assets/app.css")} }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
             (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
-            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus, view } },
+            (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, playing, last_focus, view, show } },
         }
     }
 }
@@ -137,6 +141,7 @@ fn Home(
     playing: Signal<Option<Item>>,
     last_focus: Signal<usize>,
     view: Signal<View>,
+    show: Signal<Show>,
 ) -> Element {
     let api_signal = use_signal(|| api);
     let mut sort = use_signal(|| session::load_choice("sort").unwrap_or_else(|| "title".into()));
@@ -144,17 +149,18 @@ fn Home(
     let mut libraries = use_resource(move || async move { api_signal().libraries().await });
     // The view travels with its items, so one library's are never shown as another's.
     let mut items = use_resource(move || {
-        let shown = (view(), sort(), unwatched());
+        let shown = (view(), sort(), unwatched(), show());
         async move {
-            let library = match shown.0 {
-                View::Library(id) => Some(id),
+            let library = match (&shown.3, shown.0) {
+                (Some((id, _)), _) => Some(*id),
+                (None, View::Library(id)) => Some(id),
                 _ => None,
             };
-            let found = api_signal().items(library, &shown.1, shown.2).await;
+            let name = shown.3.as_ref().map(|(_, name)| name.as_str());
+            let found = api_signal().items(library, &shown.1, shown.2, name).await;
             (shown, found)
         }
     });
-    let mut series = use_resource(move || async move { api_signal().series().await });
 
     // While the server is scanning, look again every few seconds.
     use_future(move || async move {
@@ -170,7 +176,6 @@ fn Home(
                 libraries.restart();
             } else if was_scanning {
                 items.restart();
-                series.restart();
             }
             was_scanning = scanning;
         }
@@ -202,6 +207,7 @@ fn Home(
         _ => !hidden.contains(&library),
     };
     let mut open = move |next: View| {
+        show.set(None);
         last_focus.set(0);
         view.set(next);
     };
@@ -242,15 +248,24 @@ fn Home(
                             on_change: move |_| {
                                 libraries.restart();
                                 items.restart();
-                                series.restart();
-                            },
+                                            },
                         }
                     } else {
                         div { class: "row toolbar",
+                            if show().is_some() {
+                                button {
+                                    onclick: move |_| {
+                                        last_focus.set(0);
+                                        show.set(None);
+                                    },
+                                    "Back"
+                                }
+                            }
                             h2 {
-                                match &chosen {
-                                    Some(library) => library.name.clone(),
-                                    None => "Home".to_string(),
+                                match (show(), &chosen) {
+                                    (Some((_, name)), _) => name,
+                                    (None, Some(library)) => library.name.clone(),
+                                    (None, None) => "Home".to_string(),
                                 }
                             }
                             select {
@@ -278,15 +293,8 @@ fn Home(
                                 " Unwatched only"
                             }
                         }
-                        if let Some(Ok(list)) = &*series.read() {
-                            ul { class: "series",
-                                for s in list.iter().filter(|s| in_view(s.library_id)) {
-                                    li { "{s.series}" span { class: "badge", "{s.unwatched} of {s.total} unwatched" } }
-                                }
-                            }
-                        }
                         match &*items.read() {
-                            Some((shown, Ok(page))) if *shown == (current, sort(), unwatched()) => {
+                            Some((shown, Ok(page))) if *shown == (current, sort(), unwatched(), show()) => {
                                 let list: Vec<Item> = page.items.iter().filter(|i| in_view(i.library_id)).cloned().collect();
                                 let no_folder = is_admin && !all.is_empty() && !all.iter().any(|l| l.ready);
                                 rsx! {
@@ -298,7 +306,7 @@ fn Home(
                                     } else if list.is_empty() {
                                         p { "No media yet." }
                                     } else {
-                                        Grid { items: list, playing, last_focus }
+                                        Grid { items: list, playing, last_focus, show }
                                     }
                                 }
                             }
@@ -312,7 +320,12 @@ fn Home(
 }
 
 #[component]
-fn Grid(items: Vec<Item>, playing: Signal<Option<Item>>, last_focus: Signal<usize>) -> Element {
+fn Grid(
+    items: Vec<Item>,
+    playing: Signal<Option<Item>>,
+    last_focus: Signal<usize>,
+    show: Signal<Show>,
+) -> Element {
     let mut tiles: Tiles = use_signal(BTreeMap::new);
 
     // Arrow keys behave like a television remote.
@@ -362,10 +375,29 @@ fn Grid(items: Vec<Item>, playing: Signal<Option<Item>>, last_focus: Signal<usiz
                         }
                     },
                     onfocus: move |_| last_focus.set(index),
-                    onclick: move |_| playing.set(Some(item.clone())),
+                    onclick: {
+                        let item = item.clone();
+                        move |_| {
+                            if item.episodes > 0 {
+                                last_focus.set(0);
+                                show.set(Some((item.library_id, item.title.clone())));
+                            } else {
+                                playing.set(Some(item.clone()));
+                            }
+                        }
+                    },
                     strong { "{item.title}" }
-                    if let Some(name) = &item.series { small { "{name}" } }
-                    if item.watched { em { "Watched" } } else if item.position_ms > 0 { em { "In progress" } }
+                    if item.episodes > 0 {
+                        if item.unwatched > 0 {
+                            span { class: "badge", "{item.unwatched} unwatched" }
+                        } else {
+                            em { "Watched" }
+                        }
+                    } else if item.watched {
+                        em { "Watched" }
+                    } else if item.position_ms > 0 {
+                        em { "In progress" }
+                    }
                 }
             }
         }

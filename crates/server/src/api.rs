@@ -876,6 +876,11 @@ struct ItemQuery {
     sort: String,
     #[serde(default)]
     unwatched: bool,
+    /// One entry per show in TV and anime libraries.
+    #[serde(default)]
+    group: bool,
+    /// Only the episodes of this show.
+    series: Option<String>,
 }
 
 async fn items(
@@ -889,31 +894,57 @@ async fn items(
     } else {
         ""
     };
-    let from = format!("{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2){unwatched}");
+    // Only TV and anime folders are shows; a film's folder is just a folder.
+    const SHOW: &str = "(CASE WHEN (SELECT media FROM libraries WHERE id = i.library_id)
+        IN ('tv', 'anime') THEN i.series END)";
+    let from = format!(
+        "{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)
+         AND (?3 IS NULL OR i.series = ?3){unwatched}"
+    );
+    let grouped = query.group && query.series.is_none();
+    let key = if grouped {
+        format!("COALESCE(i.library_id || '/' || {SHOW}, i.id)")
+    } else {
+        "i.id".to_string()
+    };
     // Fixed strings only: the request never reaches the SQL. Ids grow as files
     // are discovered, so they are the order items were added.
+    let name = format!("COALESCE({SHOW}, i.title) COLLATE NOCASE");
     let order = match query.sort.as_str() {
-        "title_desc" => {
-            "COALESCE(i.series, i.title) COLLATE NOCASE DESC, i.title COLLATE NOCASE DESC, i.id"
-        }
-        "added" => "i.id",
-        "added_desc" => "i.id DESC",
-        _ => "COALESCE(i.series, i.title) COLLATE NOCASE, i.title COLLATE NOCASE, i.id",
+        "title_desc" => format!("{name} DESC, i.title COLLATE NOCASE DESC, i.id"),
+        "added" => "MIN(i.id)".to_string(),
+        "added_desc" => "MAX(i.id) DESC".to_string(),
+        _ => format!("{name}, i.title COLLATE NOCASE, i.id"),
     };
     let total = db.query_row(
-        &format!("SELECT COUNT(DISTINCT i.id) {from}"),
-        params![user.id, query.library_id],
+        &format!("SELECT COUNT(DISTINCT {key}) {from}"),
+        params![user.id, query.library_id, query.series],
         |r| r.get(0),
     )?;
+    let (title, episodes, unwatched_count) = if grouped {
+        (
+            format!("COALESCE({SHOW}, i.title)"),
+            format!("CASE WHEN {SHOW} IS NULL THEN 0 ELSE COUNT(DISTINCT i.id) END"),
+            "COUNT(DISTINCT CASE WHEN COALESCE(w.watched, 0) = 0 THEN i.id END)".to_string(),
+        )
+    } else {
+        ("i.title".to_string(), "0".to_string(), "0".to_string())
+    };
     let sql = format!(
-        "SELECT i.id, i.library_id, i.title, i.series, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0)
-         {from} GROUP BY i.id ORDER BY {order} LIMIT ?3 OFFSET ?4"
+        "SELECT i.id, i.library_id, {title}, {SHOW}, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0), {episodes}, {unwatched_count}
+         {from} GROUP BY {key} ORDER BY {order} LIMIT ?4 OFFSET ?5"
     );
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let items = db
         .prepare(&sql)?
         .query_map(
-            params![user.id, query.library_id, limit, query.offset.max(0)],
+            params![
+                user.id,
+                query.library_id,
+                query.series,
+                limit,
+                query.offset.max(0)
+            ],
             |r| {
                 Ok(Item {
                     id: r.get(0)?,
@@ -922,6 +953,8 @@ async fn items(
                     series: r.get(3)?,
                     position_ms: r.get(4)?,
                     watched: r.get(5)?,
+                    episodes: r.get(6)?,
+                    unwatched: r.get(7)?,
                 })
             },
         )?

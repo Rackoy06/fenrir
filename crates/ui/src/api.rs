@@ -77,9 +77,15 @@ impl Api {
         library: Option<i64>,
         sort: &str,
         unwatched: bool,
+        show: Option<&str>,
     ) -> Result<Page<Item>, String> {
         let filter = library.map_or(String::new(), |id| format!("&library_id={id}"));
-        let path = format!("/api/items?limit=500&sort={sort}&unwatched={unwatched}{filter}");
+        let within = match show {
+            Some(show) => format!("&series={}", encode(show)),
+            None => "&group=true".into(),
+        };
+        let path =
+            format!("/api/items?limit=500&sort={sort}&unwatched={unwatched}{filter}{within}");
         self.json(Method::GET, &path, None::<&()>).await
     }
 
@@ -109,15 +115,7 @@ impl Api {
     }
 
     pub async fn browse(&self, path: &str) -> Result<Listing, String> {
-        let mut url = String::from("/api/browse?path=");
-        // Percent-encode everything that is not plainly safe in a query.
-        for byte in path.bytes() {
-            if byte.is_ascii_alphanumeric() || b"-_./".contains(&byte) {
-                url.push(byte as char);
-            } else {
-                url.push_str(&format!("%{byte:02X}"));
-            }
-        }
+        let url = format!("/api/browse?path={}", encode(path));
         self.json(Method::GET, &url, None::<&()>).await
     }
 
@@ -155,10 +153,6 @@ impl Api {
         self.json(Method::POST, &path, None::<&()>).await
     }
 
-    pub async fn series(&self) -> Result<Vec<SeriesCount>, String> {
-        self.json(Method::GET, "/api/series", None::<&()>).await
-    }
-
     pub async fn add_and_scan(&self, library: &NewLibrary) -> Result<ScanReport, String> {
         let added: Library = self
             .json(Method::POST, "/api/libraries", Some(library))
@@ -190,4 +184,17 @@ impl Api {
         .await
         .map(drop)
     }
+}
+
+/// Percent-encodes everything that is not plainly safe in a query.
+fn encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-_./".contains(&byte) {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
 }

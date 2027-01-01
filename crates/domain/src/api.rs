@@ -97,8 +97,14 @@ pub struct Item {
     pub id: i64,
     pub library_id: i64,
     pub title: String,
-    /// Top-level folder, used as the series name for episodic media.
+    /// Top-level folder, used as the series name in TV and anime libraries.
     pub series: Option<String>,
+    /// Above zero when this entry stands for a whole show.
+    #[serde(default)]
+    pub episodes: i64,
+    /// Unwatched episodes of that show.
+    #[serde(default)]
+    pub unwatched: i64,
     pub position_ms: i64,
     pub watched: bool,
 }

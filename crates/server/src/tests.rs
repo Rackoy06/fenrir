@@ -568,3 +568,31 @@ async fn a_folder_saves_while_a_scan_is_running() {
     let saved = tokio::time::timeout(std::time::Duration::from_secs(5), add).await;
     assert_eq!(saved.expect("waited for the scan").0, StatusCode::CREATED);
 }
+
+#[tokio::test]
+async fn shows_are_grouped_and_films_are_not() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("Show/e1.mkv", b"one");
+    s.write("Show/e2.mkv", b"two!");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let grouped = || s.call("GET", "/api/items?group=true", &token, Value::Null);
+
+    // A folder in any other kind of library is not a show.
+    assert_eq!(grouped().await.1["total"], 2);
+    assert_eq!(grouped().await.1["items"][0]["series"], Value::Null);
+
+    let url = format!("/api/libraries/{library}");
+    let tv = json!({"name": "Shows", "media": "tv"});
+    s.call("PUT", &url, &token, tv).await;
+    let (_, page) = grouped().await;
+    assert_eq!(page["total"], 1);
+    assert_eq!(page["items"][0]["title"], "Show");
+    assert_eq!(page["items"][0]["episodes"], 2);
+    assert_eq!(page["items"][0]["unwatched"], 2);
+    let (_, inside) = s
+        .call("GET", "/api/items?series=Show", &token, Value::Null)
+        .await;
+    assert_eq!(inside["total"], 2);
+}
