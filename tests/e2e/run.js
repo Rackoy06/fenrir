@@ -76,8 +76,20 @@ async function browser_(browser) {
   await page.locator(".libraries > li").nth(2).waitFor();
   ok("web: default libraries", (await order()).join() === "Movies,TV,Anime");
   await page.getByRole("button", { name: "Edit TV" }).click();
-  await page.getByLabel("TV folder").fill(MEDIA);
+  await page.getByLabel("TV folder").fill("/no/such/folder");
   await page.getByRole("button", { name: "Add folder to TV" }).click();
+  await page.getByText("Not saved: not a readable directory").waitFor();
+  ok("web: a bad folder says why", true);
+  // The browser logs that one refusal; it was asked for.
+  await sleep(300);
+  ok("web: only the expected refusal so far", errors.length === 1 && errors[0].includes("/folders"));
+  errors.length = 0;
+  // Start one level up and pick the folder from the list.
+  await page.getByLabel("TV folder").fill(path.posix.dirname(MEDIA));
+  await page.getByRole("button", { name: "Browse for TV" }).click();
+  await page.locator(".picker").getByRole("button", { name: path.posix.basename(MEDIA), exact: true }).click();
+  await page.screenshot({ path: `${shots}/web-picker.png` });
+  await page.getByRole("button", { name: "Use this folder" }).click();
   await page.getByText("Added 5 files").waitFor();
   ok("web: a library with a folder joins the sidebar", (await nav.allTextContents()).join() === "Home,TV,Settings");
   const first = (name) => page.waitForFunction((n) => document.querySelector(".libraries strong").textContent === n, name);

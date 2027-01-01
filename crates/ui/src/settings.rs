@@ -16,6 +16,7 @@ pub fn Settings(
     let mut name = use_signal(String::new);
     let mut path = use_signal(String::new);
     let mut media = use_signal(|| "movies".to_string());
+    let mut browsing = use_signal(|| false);
     // Position of the library being dragged.
     let mut dragged = use_signal(|| None::<usize>);
 
@@ -133,7 +134,7 @@ pub fn Settings(
                         }
                     }
                     if is_admin {
-                        Editor { api: api(), library: library.clone(), notice, on_change }
+                        Editor { api: api(), library: library.clone(), on_change }
                     }
                 }
             }
@@ -144,7 +145,19 @@ pub fn Settings(
                 input { placeholder: "Name", value: "{name}", oninput: move |e| name.set(e.value()) }
                 MediaSelect { label: "Type of library", value: media(), on_pick: move |v| media.set(v) }
                 input { class: "grow", placeholder: "Folder on the server, e.g. /media/anime", value: "{path}", oninput: move |e| path.set(e.value()) }
+                button { r#type: "button", "aria-label": "Browse for the new library", onclick: move |_| browsing.toggle(), "Browse" }
                 button { r#type: "submit", "Add library" }
+            }
+            if browsing() {
+                Picker {
+                    api: api(),
+                    start: path(),
+                    on_pick: move |picked| {
+                        path.set(picked);
+                        browsing.set(false);
+                    },
+                    on_close: move |_| browsing.set(false),
+                }
             }
         }
     }
@@ -152,13 +165,11 @@ pub fn Settings(
 
 /// Scan button, and an Edit panel for the name and folders.
 #[component]
-fn Editor(
-    api: Api,
-    library: Library,
-    notice: Signal<String>,
-    on_change: EventHandler<()>,
-) -> Element {
+fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
     let api = use_signal(|| api);
+    // Messages appear beside the library they are about.
+    let mut notice = use_signal(String::new);
+    let mut browsing = use_signal(|| false);
     let id = library.id;
     let mut open = use_signal(|| false);
     let mut name = use_signal(|| library.name.clone());
@@ -190,15 +201,18 @@ fn Editor(
         }
         on_change.call(());
     };
-    let add = move |event: FormEvent| async move {
-        event.prevent_default();
-        match api().add_folder(id, added()).await {
+    let add_path = move |folder: String| async move {
+        match api().add_folder(id, folder).await {
             Ok(()) => {
                 added.set(String::new());
                 scan().await;
             }
-            Err(e) => notice.set(e),
+            Err(e) => notice.set(format!("Not saved: {e}")),
         }
+    };
+    let add = move |event: FormEvent| async move {
+        event.prevent_default();
+        add_path(added()).await;
     };
 
     rsx! {
@@ -210,7 +224,12 @@ fn Editor(
                 }
             }
             button { "aria-label": "Scan {library.name}", disabled: library.folders.is_empty(), onclick: move |_| scan(), "Scan" }
-            button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(), "Edit" }
+            button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(),
+                if library.folders.is_empty() { "Add folder" } else { "Edit" }
+            }
+        }
+        if !notice().is_empty() {
+            p { class: "notice", role: "status", "{notice}" }
         }
         if open() {
             div { class: "editor",
@@ -219,14 +238,26 @@ fn Editor(
                     if library.kind == "custom" {
                         MediaSelect { label: "{library.name} type", value: media(), on_pick: move |v| media.set(v) }
                     }
-                    button { r#type: "submit", "aria-label": "Save details of {library.name}", "Save" }
+                    button { r#type: "submit", "aria-label": "Save details of {library.name}", "Save name" }
                 }
                 for folder in library.folders.clone() {
                     FolderRow { key: "{folder.id}", api: api(), library: id, folder, notice, on_change }
                 }
                 form { class: "row", onsubmit: add,
                     input { class: "grow", "aria-label": "{library.name} folder", placeholder: "Folder on the server, e.g. /media/{library.media}", value: "{added}", oninput: move |e| added.set(e.value()) }
+                    button { r#type: "button", "aria-label": "Browse for {library.name}", onclick: move |_| browsing.toggle(), "Browse" }
                     button { r#type: "submit", "aria-label": "Add folder to {library.name}", "Add folder" }
+                }
+                if browsing() {
+                    Picker {
+                        api: api(),
+                        start: added(),
+                        on_pick: move |picked| async move {
+                            browsing.set(false);
+                            add_path(picked).await;
+                        },
+                        on_close: move |_| browsing.set(false),
+                    }
                 }
                 if library.media == "anime" {
                     p { strong { "Shoko" } ": linking for metadata and ordering is not built yet." }
@@ -361,6 +392,49 @@ fn MediaSelect(label: String, value: String, on_pick: EventHandler<String>) -> E
             for (id, text) in MEDIA_TYPES {
                 option { value: id, selected: value == id, "{text}" }
             }
+        }
+    }
+}
+
+/// Walks the server's folders. Typing a path first starts there.
+#[component]
+fn Picker(
+    api: Api,
+    start: String,
+    on_pick: EventHandler<String>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let api = use_signal(|| api);
+    let mut path = use_signal(|| start.clone());
+    let listing = use_resource(move || async move { api().browse(&path()).await });
+
+    rsx! {
+        div { class: "picker",
+            match listing() {
+                None => rsx! { p { "Loading…" } },
+                Some(Err(e)) => rsx! {
+                    p { class: "error", "{e}" }
+                    button { r#type: "button", onclick: move |_| path.set(String::new()), "Start again" }
+                },
+                Some(Ok(found)) => rsx! {
+                    div { class: "row",
+                        span { class: "grow path", "{found.path}" }
+                        if let Some(parent) = found.parent.clone() {
+                            button { r#type: "button", onclick: move |_| path.set(parent.clone()), "Up" }
+                        }
+                        button { r#type: "button", class: "primary", onclick: move |_| on_pick.call(found.path.clone()), "Use this folder" }
+                    }
+                    ul {
+                        if found.folders.is_empty() { li { "No folders inside this one." } }
+                        for folder in found.folders.clone() {
+                            li { key: "{folder.path}",
+                                button { r#type: "button", onclick: move |_| path.set(folder.path.clone()), "{folder.name}" }
+                            }
+                        }
+                    }
+                },
+            }
+            button { r#type: "button", onclick: move |_| on_close.call(()), "Cancel" }
         }
     }
 }

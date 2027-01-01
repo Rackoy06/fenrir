@@ -50,6 +50,20 @@ pub struct LibraryFolder {
     pub path: String,
 }
 
+/// The folders inside one folder, as the server sees them.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Listing {
+    pub path: String,
+    pub parent: Option<String>,
+    pub folders: Vec<LibraryFolderName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryFolderName {
+    pub name: String,
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Folder {
     pub path: String,

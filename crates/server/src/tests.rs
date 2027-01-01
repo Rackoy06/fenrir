@@ -536,3 +536,22 @@ async fn automatic_scanning_finds_new_files_and_can_be_configured() {
     assert_eq!(put(0).await.0, StatusCode::NO_CONTENT);
     assert_eq!(get().await.1["scan_minutes"], 0);
 }
+
+#[tokio::test]
+async fn an_administrator_can_browse_for_a_folder() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("Shows/e1.mkv", b"x");
+    s.write(".hidden/x", b"x");
+    s.write("loose.mkv", b"x");
+    let root = s.media.path().to_str().unwrap().replace('\\', "/");
+    let uri = format!("/api/browse?path={}", root.replace(' ', "%20"));
+    let (status, listing) = s.call("GET", &uri, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let folders = listing["folders"].as_array().unwrap();
+    assert_eq!(folders.len(), 1);
+    assert_eq!(folders[0]["name"], "Shows");
+    assert!(listing["parent"].is_string());
+    let (status, _) = s.call("GET", &uri, "", Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

@@ -108,6 +108,19 @@ impl Api {
         self.send(method, &path, body).await.map(drop)
     }
 
+    pub async fn browse(&self, path: &str) -> Result<Listing, String> {
+        let mut url = String::from("/api/browse?path=");
+        // Percent-encode everything that is not plainly safe in a query.
+        for byte in path.bytes() {
+            if byte.is_ascii_alphanumeric() || b"-_./".contains(&byte) {
+                url.push(byte as char);
+            } else {
+                url.push_str(&format!("%{byte:02X}"));
+            }
+        }
+        self.json(Method::GET, &url, None::<&()>).await
+    }
+
     pub async fn settings(&self) -> Result<ServerSettings, String> {
         self.json(Method::GET, "/api/settings", None::<&()>).await
     }

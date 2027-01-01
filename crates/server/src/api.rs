@@ -164,6 +164,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/users", post(create_user))
         .route("/api/libraries", get(libraries).post(add_library))
+        .route("/api/browse", get(browse))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/libraries/layout", put(set_layout))
         .route(
@@ -436,6 +437,52 @@ fn directory(path: &str) -> Reply<String> {
         .filter(|p| p.is_dir())
         .and_then(|p| p.to_str().map(str::to_owned))
         .ok_or(Failure(StatusCode::BAD_REQUEST, "not a readable directory"))
+}
+
+#[derive(Deserialize)]
+struct BrowseQuery {
+    #[serde(default)]
+    path: String,
+}
+
+/// Lists sub-folders so an administrator can pick one. Only names of folders
+/// are returned, and only to someone who could add any path as a library anyway.
+async fn browse(_: Admin, Query(query): Query<BrowseQuery>) -> Reply<Json<Listing>> {
+    tokio::task::spawn_blocking(move || listing(query.path.trim()))
+        .await
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?
+        .map(Json)
+}
+
+fn listing(wanted: &str) -> Reply<Listing> {
+    // The container's media mount is the natural place to start.
+    let start = match wanted {
+        "" if std::path::Path::new("/media").is_dir() => "/media",
+        "" => "/",
+        path => path,
+    };
+    let path = PathBuf::from(directory(start)?);
+    let entries = std::fs::read_dir(&path).map_err(|_| {
+        Failure(
+            StatusCode::BAD_REQUEST,
+            "the server is not allowed to read that folder",
+        )
+    })?;
+    let mut folders: Vec<LibraryFolderName> = entries
+        .filter_map(Result::ok)
+        .filter(|e| e.path().is_dir())
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let path = e.path().to_str()?.to_owned();
+            (!name.starts_with('.')).then_some(LibraryFolderName { name, path })
+        })
+        .collect();
+    folders.sort_by_key(|f| f.name.to_lowercase());
+    Ok(Listing {
+        parent: path.parent().and_then(|p| p.to_str()).map(str::to_owned),
+        path: path.to_string_lossy().into_owned(),
+        folders,
+    })
 }
 
 const FOLDER_TAKEN: Failure = Failure(StatusCode::CONFLICT, "that directory is already in use");
