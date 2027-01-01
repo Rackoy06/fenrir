@@ -79,6 +79,12 @@ http
       response.writeHead(200, { "content-type": "image/png" }).end(png);
       return;
     }
+    // TheTVDB, which here knows nothing beyond how to be signed in to.
+    if (url.pathname.startsWith("/tvdb/")) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify(url.pathname === "/tvdb/login" ? { data: { token: "test" } } : { data: [] }));
+      return;
+    }
     if (url.pathname.startsWith("/shoko/")) {
       const reply = shoko[url.pathname.slice("/shoko".length)];
       response.writeHead(reply ? 200 : 404, { "content-type": "application/json" });
