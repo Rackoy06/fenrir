@@ -32,15 +32,26 @@ pub struct Library {
     pub name: String,
     /// `movies`, `tv`, `anime` (always present) or `custom`.
     pub kind: String,
-    /// Only sent to administrators. Absent until a folder is chosen.
-    pub folder: Option<String>,
+    /// Only sent to administrators. Empty until a folder is chosen.
+    pub folders: Vec<LibraryFolder>,
     /// This user's choice to leave it out of the sidebar and Home.
     pub hidden: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibraryFolder {
+    pub id: i64,
+    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Folder {
     pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Rename {
+    pub name: String,
 }
 
 /// One entry of a user's sidebar, sent in display order.

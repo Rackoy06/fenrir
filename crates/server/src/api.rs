@@ -4,7 +4,7 @@ use crate::{auth, scan};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post, put};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use fenrir_domain::api::*;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -165,8 +165,15 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/users", post(create_user))
         .route("/api/libraries", get(libraries).post(add_library))
         .route("/api/libraries/layout", put(set_layout))
-        .route("/api/libraries/{id}", delete(remove_library))
-        .route("/api/libraries/{id}/folder", put(set_folder))
+        .route(
+            "/api/libraries/{id}",
+            put(rename_library).delete(remove_library),
+        )
+        .route("/api/libraries/{id}/folders", post(add_folder))
+        .route(
+            "/api/libraries/{id}/folders/{folder}",
+            put(change_folder).delete(remove_folder),
+        )
         .route("/api/libraries/{id}/scan", post(scan_library))
         .route("/api/items", get(items))
         .route("/api/series", get(series))
@@ -380,9 +387,9 @@ async fn create_user(
 
 async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Library>>> {
     let db = app.db();
-    let rows = db
+    let mut rows: Vec<Library> = db
         .prepare(
-            "SELECT l.id, l.name, l.kind, l.path, COALESCE(p.hidden, 0)
+            "SELECT l.id, l.name, l.kind, COALESCE(p.hidden, 0)
              FROM libraries l
              LEFT JOIN library_prefs p ON p.library_id = l.id AND p.user_id = ?1
              WHERE ?2 OR l.id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1)
@@ -391,23 +398,35 @@ async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Libr
                  l.name",
         )?
         .query_map(params![user.id, user.is_admin], |r| {
-            let path: String = r.get(3)?;
             Ok(Library {
                 id: r.get(0)?,
                 name: r.get(1)?,
                 kind: r.get(2)?,
-                folder: (user.is_admin && !path.starts_with(NO_FOLDER)).then_some(path),
-                hidden: r.get(4)?,
+                folders: Vec::new(),
+                hidden: r.get(3)?,
             })
         })?
         .collect::<Result<_, _>>()?;
+    if user.is_admin {
+        for library in &mut rows {
+            library.folders = folders(&db, library.id)?;
+        }
+    }
     Ok(Json(rows))
 }
 
-/// Marks a library without a folder; real paths are absolute.
-const NO_FOLDER: char = ':';
+fn folders(db: &Connection, library: i64) -> rusqlite::Result<Vec<LibraryFolder>> {
+    db.prepare("SELECT id, path FROM folders WHERE library_id = ?1 ORDER BY id")?
+        .query_map([library], |r| {
+            Ok(LibraryFolder {
+                id: r.get(0)?,
+                path: r.get(1)?,
+            })
+        })?
+        .collect()
+}
 
-fn folder(path: &str) -> Reply<String> {
+fn directory(path: &str) -> Reply<String> {
     std::fs::canonicalize(path.trim())
         .ok()
         .filter(|p| p.is_dir())
@@ -415,57 +434,115 @@ fn folder(path: &str) -> Reply<String> {
         .ok_or(Failure(StatusCode::BAD_REQUEST, "not a readable directory"))
 }
 
-const FOLDER_TAKEN: Failure = Failure(StatusCode::CONFLICT, "that directory is already a library");
+const FOLDER_TAKEN: Failure = Failure(StatusCode::CONFLICT, "that directory is already in use");
 
-async fn add_library(
-    State(app): State<Shared>,
-    _: Admin,
-    Json(body): Json<NewLibrary>,
-) -> Reply<Json<Library>> {
-    let path = folder(&body.path)?;
-    let name = body.name.trim().to_owned();
+/// A trimmed name that no other library has.
+fn library_name(db: &Connection, name: &str, own: i64) -> Reply<String> {
+    let name = name.trim().to_owned();
     if name.is_empty() || name.len() > 64 {
         return Err(Failure(
             StatusCode::BAD_REQUEST,
             "name must be 1 to 64 characters",
         ));
     }
-    let db = app.db();
     let used: bool = db.query_row(
-        "SELECT EXISTS (SELECT 1 FROM libraries WHERE name = ?1 COLLATE NOCASE)",
-        [&name],
+        "SELECT EXISTS (SELECT 1 FROM libraries WHERE name = ?1 COLLATE NOCASE AND id != ?2)",
+        params![name, own],
         |r| r.get(0),
     )?;
     if used {
         return Err(Failure(StatusCode::CONFLICT, "that name is already used"));
     }
-    db.execute(
-        "INSERT INTO libraries (name, path) VALUES (?1, ?2)",
-        params![name, path],
+    Ok(name)
+}
+
+fn require_library(db: &Connection, id: i64) -> Reply<String> {
+    db.query_row("SELECT kind FROM libraries WHERE id = ?1", [id], |r| {
+        r.get(0)
+    })
+    .optional()?
+    .ok_or(NOT_FOUND)
+}
+
+async fn add_library(
+    State(app): State<Shared>,
+    _: Admin,
+    Json(body): Json<NewLibrary>,
+) -> Reply<Json<Library>> {
+    let path = directory(&body.path)?;
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    let name = library_name(&tx, &body.name, 0)?;
+    // The old path column must still hold something unique.
+    tx.execute(
+        "INSERT INTO libraries (name, path) VALUES (?1, ':' || hex(randomblob(16)))",
+        [&name],
+    )?;
+    let id = tx.last_insert_rowid();
+    tx.execute(
+        "INSERT INTO folders (library_id, path) VALUES (?1, ?2)",
+        params![id, path],
     )
     .map_err(|_| FOLDER_TAKEN)?;
+    let folders = folders(&tx, id)?;
+    tx.commit()?;
     Ok(Json(Library {
-        id: db.last_insert_rowid(),
+        id,
         name,
         kind: "custom".into(),
-        folder: Some(path),
+        folders,
         hidden: false,
     }))
 }
 
-async fn set_folder(
+async fn rename_library(
+    State(app): State<Shared>,
+    _: Admin,
+    UrlPath(id): UrlPath<i64>,
+    Json(body): Json<Rename>,
+) -> Reply<StatusCode> {
+    let db = app.db();
+    require_library(&db, id)?;
+    let name = library_name(&db, &body.name, id)?;
+    db.execute(
+        "UPDATE libraries SET name = ?2 WHERE id = ?1",
+        params![id, name],
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn add_folder(
     State(app): State<Shared>,
     _: Admin,
     UrlPath(id): UrlPath<i64>,
     Json(body): Json<Folder>,
 ) -> Reply<StatusCode> {
-    let path = folder(&body.path)?;
+    let path = directory(&body.path)?;
+    let _no_scan_running = app.scanning.lock().await;
+    let db = app.db();
+    require_library(&db, id)?;
+    db.execute(
+        "INSERT INTO folders (library_id, path) VALUES (?1, ?2)",
+        params![id, path],
+    )
+    .map_err(|_| FOLDER_TAKEN)?;
+    Ok(StatusCode::CREATED)
+}
+
+/// Points a folder somewhere else, keeping watch history for files found there.
+async fn change_folder(
+    State(app): State<Shared>,
+    _: Admin,
+    UrlPath((id, folder)): UrlPath<(i64, i64)>,
+    Json(body): Json<Folder>,
+) -> Reply<StatusCode> {
+    let path = directory(&body.path)?;
     let _no_scan_running = app.scanning.lock().await;
     let changed = app
         .db()
         .execute(
-            "UPDATE libraries SET path = ?2 WHERE id = ?1",
-            params![id, path],
+            "UPDATE folders SET path = ?3 WHERE id = ?2 AND library_id = ?1",
+            params![id, folder, path],
         )
         .map_err(|_| FOLDER_TAKEN)?;
     if changed == 0 {
@@ -474,8 +551,44 @@ async fn set_folder(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Forgets a library's contents. Built-in libraries stay, without a folder.
-/// Nothing on disk is touched.
+/// Drops items that no longer have any file, and editions nothing refers to.
+fn forget_orphans(db: &Connection, library: i64) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM items WHERE library_id = ?1 AND NOT EXISTS
+         (SELECT 1 FROM edition_items ei JOIN files f ON f.edition_id = ei.edition_id
+          WHERE ei.item_id = items.id)",
+        [library],
+    )?;
+    db.execute(
+        "DELETE FROM editions WHERE id NOT IN (SELECT edition_id FROM files)
+         AND id NOT IN (SELECT edition_id FROM edition_items)",
+        [],
+    )?;
+    Ok(())
+}
+
+/// Forgets what a folder held. Nothing on disk is touched.
+async fn remove_folder(
+    State(app): State<Shared>,
+    _: Admin,
+    UrlPath((id, folder)): UrlPath<(i64, i64)>,
+) -> Reply<StatusCode> {
+    let _no_scan_running = app.scanning.lock().await;
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    let removed = tx.execute(
+        "DELETE FROM folders WHERE id = ?2 AND library_id = ?1",
+        params![id, folder],
+    )?;
+    if removed == 0 {
+        return Err(NOT_FOUND);
+    }
+    forget_orphans(&tx, id)?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Movies, TV and Anime cannot be removed, only emptied of folders.
 async fn remove_library(
     State(app): State<Shared>,
     _: Admin,
@@ -484,27 +597,14 @@ async fn remove_library(
     let _no_scan_running = app.scanning.lock().await;
     let mut db = app.db();
     let tx = db.transaction()?;
-    let kind: String = tx
-        .query_row("SELECT kind FROM libraries WHERE id = ?1", [id], |r| {
-            r.get(0)
-        })
-        .optional()?
-        .ok_or(NOT_FOUND)?;
-    tx.execute("DELETE FROM items WHERE library_id = ?1", [id])?;
-    tx.execute("DELETE FROM files WHERE library_id = ?1", [id])?;
-    tx.execute(
-        "DELETE FROM editions WHERE id NOT IN (SELECT edition_id FROM files)
-         AND id NOT IN (SELECT edition_id FROM edition_items)",
-        [],
-    )?;
-    if kind == "custom" {
-        tx.execute("DELETE FROM libraries WHERE id = ?1", [id])?;
-    } else {
-        tx.execute(
-            "UPDATE libraries SET path = ':' || kind WHERE id = ?1",
-            [id],
-        )?;
+    if require_library(&tx, id)? != "custom" {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "this library cannot be removed",
+        ));
     }
+    tx.execute("DELETE FROM libraries WHERE id = ?1", [id])?;
+    forget_orphans(&tx, id)?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -545,27 +645,30 @@ async fn scan_library(
     _: Admin,
     UrlPath(id): UrlPath<i64>,
 ) -> Reply<Json<ScanReport>> {
+    Ok(Json(run_scan(&app, id).await?))
+}
+
+async fn run_scan(app: &App, id: i64) -> Reply<ScanReport> {
     let _one_at_a_time = app.scanning.lock().await;
-    let (root, known) = {
+    let (folders, known) = {
         let db = app.db();
-        let root: String = db
-            .query_row("SELECT path FROM libraries WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .ok_or(NOT_FOUND)?;
-        if root.starts_with(NO_FOLDER) {
-            return Err(Failure(StatusCode::BAD_REQUEST, "no folder chosen yet"));
-        }
-        (PathBuf::from(root), scan::known(&db, id)?)
+        require_library(&db, id)?;
+        (folders(&db, id)?, scan::known(&db, id)?)
     };
-    let unchanged = std::fs::canonicalize(&root).is_ok_and(|p| p == root);
+    if folders.is_empty() {
+        return Err(Failure(StatusCode::BAD_REQUEST, "no folder chosen yet"));
+    }
     let plan = tokio::task::spawn_blocking(move || {
-        if unchanged {
-            scan::plan(&root, &known)
-        } else {
-            Err(std::io::ErrorKind::NotFound.into())
-        }
+        let roots: Vec<(i64, Option<PathBuf>)> = folders
+            .into_iter()
+            .map(|f| {
+                let stored = PathBuf::from(f.path);
+                // A folder that now resolves elsewhere is treated as unreadable.
+                let same = std::fs::canonicalize(&stored).is_ok_and(|p| p == stored);
+                (f.id, same.then_some(stored))
+            })
+            .collect();
+        scan::plan(&roots, &known)
     })
     .await
     .ok()
@@ -574,7 +677,7 @@ async fn scan_library(
         StatusCode::SERVICE_UNAVAILABLE,
         "library directory is not readable; nothing changed",
     ))?;
-    Ok(Json(scan::apply(&mut app.db(), id, plan)?))
+    Ok(scan::apply(&mut app.db(), id, plan)?)
 }
 
 /// One row per item, preferring an edition whose file is present.
@@ -740,9 +843,9 @@ async fn stream(
         let user = user_for(&db, &session)?.ok_or(NOT_FOUND)?;
         require_item(&db, &user, item_id)?;
         db.query_row(
-            "SELECT l.path, f.rel_path FROM edition_items ei
+            "SELECT fo.path, f.rel_path FROM edition_items ei
              JOIN files f ON f.edition_id = ei.edition_id AND f.present
-             JOIN libraries l ON l.id = f.library_id
+             JOIN folders fo ON fo.id = f.folder_id
              WHERE ei.item_id = ?1 ORDER BY f.id LIMIT 1",
             [item_id],
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),

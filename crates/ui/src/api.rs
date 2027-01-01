@@ -99,14 +99,33 @@ impl Api {
             .map(drop)
     }
 
-    pub async fn set_folder(&self, id: i64, path: String) -> Result<ScanReport, String> {
-        self.send(
-            Method::PUT,
-            &format!("/api/libraries/{id}/folder"),
-            Some(&Folder { path }),
-        )
-        .await?;
-        self.scan(id).await
+    async fn change(
+        &self,
+        method: Method,
+        path: String,
+        body: Option<&impl Serialize>,
+    ) -> Result<(), String> {
+        self.send(method, &path, body).await.map(drop)
+    }
+
+    pub async fn rename_library(&self, id: i64, name: String) -> Result<(), String> {
+        let path = format!("/api/libraries/{id}");
+        self.change(Method::PUT, path, Some(&Rename { name })).await
+    }
+
+    pub async fn add_folder(&self, id: i64, path: String) -> Result<(), String> {
+        let url = format!("/api/libraries/{id}/folders");
+        self.change(Method::POST, url, Some(&Folder { path })).await
+    }
+
+    pub async fn change_folder(&self, id: i64, folder: i64, path: String) -> Result<(), String> {
+        let url = format!("/api/libraries/{id}/folders/{folder}");
+        self.change(Method::PUT, url, Some(&Folder { path })).await
+    }
+
+    pub async fn remove_folder(&self, id: i64, folder: i64) -> Result<(), String> {
+        let url = format!("/api/libraries/{id}/folders/{folder}");
+        self.change(Method::DELETE, url, None::<&()>).await
     }
 
     pub async fn scan(&self, id: i64) -> Result<ScanReport, String> {

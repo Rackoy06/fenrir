@@ -20,6 +20,8 @@ nav button[aria-current="page"] { background: var(--card); border-color: var(--a
 .settings-link { margin-top: 1rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
 .row .grow { flex: 1 1 14rem; }
+.path { display: block; opacity: .7; overflow-wrap: anywhere; }
+.editor { padding-left: 1rem; border-left: 2px solid var(--accent); margin-bottom: .5rem; }
 .toolbar h2 { flex: 1; margin: .3rem 0; }
 .libraries { list-style: none; padding: 0; max-width: 48rem; }
 .libraries li { border-bottom: 1px solid #8884; padding: .5rem 0; }

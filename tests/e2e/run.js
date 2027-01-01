@@ -72,8 +72,9 @@ async function browser_(browser) {
   await nav.filter({ hasText: "Anime" }).waitFor();
   ok("web: default libraries", (await nav.allTextContents()).join() === "Home,Movies,TV,Anime,Settings");
   await nav.filter({ hasText: "Settings" }).click();
+  await page.getByRole("button", { name: "Edit TV" }).click();
   await page.getByLabel("TV folder").fill(MEDIA);
-  await page.getByRole("button", { name: "Save TV" }).click();
+  await page.getByRole("button", { name: "Add folder to TV" }).click();
   await page.getByText("Added 5 files").waitFor();
   await page.getByRole("button", { name: "Move TV up" }).click();
   await page.waitForFunction(() => document.querySelector("nav").children[1].textContent === "TV");

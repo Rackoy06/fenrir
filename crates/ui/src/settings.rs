@@ -91,7 +91,7 @@ pub fn Settings(
                         }
                     }
                     if is_admin {
-                        FolderForm { api: api(), library: library.clone(), notice, on_change }
+                        Editor { api: api(), library: library.clone(), notice, on_change }
                     }
                 }
             }
@@ -107,8 +107,9 @@ pub fn Settings(
     }
 }
 
+/// Scan button, and an Edit panel for the name and folders.
 #[component]
-fn FolderForm(
+fn Editor(
     api: Api,
     library: Library,
     notice: Signal<String>,
@@ -116,46 +117,142 @@ fn FolderForm(
 ) -> Element {
     let api = use_signal(|| api);
     let id = library.id;
-    let mut path = use_signal(|| library.folder.clone().unwrap_or_default());
-    // Removing forgets watch history, so it takes a second press.
-    let mut confirming = use_signal(|| false);
-    let custom = library.kind == "custom";
-    let has_folder = library.folder.is_some();
+    let mut open = use_signal(|| false);
+    let mut name = use_signal(|| library.name.clone());
+    let mut added = use_signal(String::new);
 
-    let save = move |event: FormEvent| async move {
-        event.prevent_default();
+    // Every change to folders is followed by a scan, so it shows at once.
+    let scan = move || async move {
         notice.set("Scanning…".into());
-        match api().set_folder(id, path()).await {
+        match api().scan(id).await {
+            Ok(r) if r.errors > 0 => notice.set(format!(
+                "Added {} files; {} could not be read",
+                r.added, r.errors
+            )),
             Ok(r) => notice.set(format!("Added {} files", r.added)),
             Err(e) => notice.set(e),
         }
         on_change.call(());
     };
-    let remove = move |_| async move {
-        if !confirming() {
-            confirming.set(true);
-            return;
+    let rename = move |event: FormEvent| async move {
+        event.prevent_default();
+        match api().rename_library(id, name()).await {
+            Ok(()) => notice.set("Renamed".into()),
+            Err(e) => notice.set(e),
         }
-        match api().remove_library(id).await {
+        on_change.call(());
+    };
+    let add = move |event: FormEvent| async move {
+        event.prevent_default();
+        match api().add_folder(id, added()).await {
             Ok(()) => {
-                path.set(String::new());
-                notice.set("Removed. Your files were not touched.".into());
+                added.set(String::new());
+                scan().await;
             }
             Err(e) => notice.set(e),
         }
-        confirming.set(false);
+    };
+
+    rsx! {
+        div { class: "row",
+            small { class: "grow",
+                if library.folders.is_empty() { "No folder yet" }
+                for folder in &library.folders {
+                    span { class: "path", "{folder.path}" }
+                }
+            }
+            button { "aria-label": "Scan {library.name}", disabled: library.folders.is_empty(), onclick: move |_| scan(), "Scan" }
+            button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(), "Edit" }
+        }
+        if open() {
+            div { class: "editor",
+                form { class: "row", onsubmit: rename,
+                    input { class: "grow", "aria-label": "{library.name} name", value: "{name}", oninput: move |e| name.set(e.value()) }
+                    button { r#type: "submit", "Rename" }
+                }
+                for folder in library.folders.clone() {
+                    FolderRow { key: "{folder.id}", api: api(), library: id, folder, notice, on_change }
+                }
+                form { class: "row", onsubmit: add,
+                    input { class: "grow", "aria-label": "{library.name} folder", placeholder: "Folder on the server, e.g. /media/{library.kind}", value: "{added}", oninput: move |e| added.set(e.value()) }
+                    button { r#type: "submit", "aria-label": "Add folder to {library.name}", "Add folder" }
+                }
+                if library.kind == "custom" {
+                    Confirm {
+                        label: "Remove library",
+                        on_confirm: move |_| async move {
+                            match api().remove_library(id).await {
+                                Ok(()) => notice.set("Removed. Your files were not touched.".into()),
+                                Err(e) => notice.set(e),
+                            }
+                            on_change.call(());
+                        },
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn FolderRow(
+    api: Api,
+    library: i64,
+    folder: LibraryFolder,
+    notice: Signal<String>,
+    on_change: EventHandler<()>,
+) -> Element {
+    let api = use_signal(|| api);
+    let id = folder.id;
+    let mut path = use_signal(|| folder.path.clone());
+
+    let save = move |event: FormEvent| async move {
+        event.prevent_default();
+        match api().change_folder(library, id, path()).await {
+            Ok(()) => {
+                notice.set("Scanning…".into());
+                match api().scan(library).await {
+                    Ok(r) => notice.set(format!("Added {} files", r.added)),
+                    Err(e) => notice.set(e),
+                }
+            }
+            Err(e) => notice.set(e),
+        }
         on_change.call(());
     };
 
     rsx! {
         form { class: "row", onsubmit: save,
-            input { class: "grow", "aria-label": "{library.name} folder", placeholder: "Folder on the server, e.g. /media/{library.kind}", value: "{path}", oninput: move |e| path.set(e.value()) }
-            button { r#type: "submit", "aria-label": "Save {library.name}", "Save and scan" }
-            if custom || has_folder {
-                button { r#type: "button", onclick: remove,
-                    if confirming() { "Press again to confirm" } else if custom { "Remove" } else { "Clear folder" }
-                }
+            input { class: "grow", "aria-label": "Folder {folder.path}", value: "{path}", oninput: move |e| path.set(e.value()) }
+            button { r#type: "submit", "Save" }
+            Confirm {
+                label: "Remove folder",
+                on_confirm: move |_| async move {
+                    match api().remove_folder(library, id).await {
+                        Ok(()) => notice.set("Removed. Your files were not touched.".into()),
+                        Err(e) => notice.set(e),
+                    }
+                    on_change.call(());
+                },
             }
+        }
+    }
+}
+
+/// Removing forgets watch history, so it takes a second press.
+#[component]
+fn Confirm(label: String, on_confirm: EventHandler<()>) -> Element {
+    let mut armed = use_signal(|| false);
+    rsx! {
+        button {
+            r#type: "button",
+            onclick: move |_| {
+                if armed() {
+                    on_confirm.call(());
+                }
+                armed.toggle();
+            },
+            if armed() { "Press again to confirm" } else { "{label}" }
         }
     }
 }

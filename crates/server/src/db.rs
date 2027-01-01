@@ -86,6 +86,35 @@ CREATE TABLE library_prefs (
     PRIMARY KEY (user_id, library_id)
 );
 "#,
+    // A library can have several folders. `libraries.path` is no longer used.
+    r#"
+CREATE TABLE folders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    library_id INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    path TEXT NOT NULL UNIQUE
+);
+INSERT INTO folders (library_id, path)
+    SELECT id, path FROM libraries WHERE substr(path, 1, 1) != ':';
+CREATE TABLE files_new (
+    id INTEGER PRIMARY KEY,
+    library_id INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    folder_id INTEGER NOT NULL REFERENCES folders ON DELETE CASCADE,
+    edition_id INTEGER NOT NULL REFERENCES editions,
+    rel_path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    mtime INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    present INTEGER NOT NULL,
+    UNIQUE (folder_id, rel_path)
+);
+INSERT INTO files_new
+    SELECT f.id, f.library_id, fo.id, f.edition_id, f.rel_path, f.size, f.mtime, f.fingerprint, f.present
+    FROM files f JOIN folders fo ON fo.library_id = f.library_id;
+DROP TABLE files;
+ALTER TABLE files_new RENAME TO files;
+CREATE INDEX files_edition ON files (edition_id);
+CREATE INDEX files_library ON files (library_id);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
@@ -125,7 +154,10 @@ mod tests {
              INSERT INTO libraries VALUES (1, 'Library', '/media');
              INSERT INTO libraries VALUES (2, 'anime', '/anime');
              INSERT INTO items (id, library_id, title) VALUES (1, 1, 'Film');
-             INSERT INTO watched VALUES (1, 1, 1);",
+             INSERT INTO watched VALUES (1, 1, 1);
+             INSERT INTO editions VALUES (1);
+             INSERT INTO edition_items VALUES (1, 1);
+             INSERT INTO files VALUES (1, 1, 1, 'Film.mkv', 1, 1, 'f', 1);",
         )
         .unwrap();
         let conn = migrate(conn).unwrap();
@@ -145,5 +177,13 @@ mod tests {
             .query_row("SELECT COUNT(*) FROM watched", [], |r| r.get(0))
             .unwrap();
         assert_eq!(watched, 1);
+        let folder: String = conn
+            .query_row(
+                "SELECT fo.path FROM files f JOIN folders fo ON fo.id = f.folder_id",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(folder, "/media");
     }
 }

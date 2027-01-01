@@ -268,7 +268,7 @@ fn Home(
                         match &*items.read() {
                             Some((shown, Ok(page))) if *shown == (current, sort(), unwatched()) => {
                                 let list: Vec<Item> = page.items.iter().filter(|i| in_view(i.library_id)).cloned().collect();
-                                let no_folder = is_admin && chosen.as_ref().is_some_and(|l| l.folder.is_none());
+                                let no_folder = is_admin && chosen.as_ref().is_some_and(|l| l.folders.is_empty());
                                 rsx! {
                                     if no_folder {
                                         p { "No folder yet." }

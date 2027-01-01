@@ -392,14 +392,14 @@ async fn default_libraries_can_be_filled_reordered_and_cleared() {
     };
     let (_, first) = list().await;
     assert_eq!(names(&first), ["Movies", "TV", "Anime"]);
-    assert_eq!(first[0]["folder"], Value::Null);
+    assert_eq!(first[0]["folders"], json!([]));
     let tv = first[1]["id"].as_i64().unwrap();
 
     s.write("Show/e1.mkv", b"episode one");
-    let folder = format!("/api/libraries/{tv}/folder");
+    let folder = format!("/api/libraries/{tv}/folders");
     let body = json!({"path": s.media.path()});
-    let (status, _) = s.call("PUT", &folder, &token, body).await;
-    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = s.call("POST", &folder, &token, body).await;
+    assert_eq!(status, StatusCode::CREATED);
     assert_eq!(s.scan(&token, tv).await["added"], 1);
 
     let layout: Vec<Value> = [2, 1, 0]
@@ -416,11 +416,16 @@ async fn default_libraries_can_be_filled_reordered_and_cleared() {
 
     let url = format!("/api/libraries/{tv}");
     let (status, _) = s.call("DELETE", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, current) = list().await;
+    let folder_id = current[1]["folders"][0]["id"].as_i64().unwrap();
+    let url = format!("/api/libraries/{tv}/folders/{folder_id}");
+    let (status, _) = s.call("DELETE", &url, &token, Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(s.items(&token).await.is_empty());
     let (_, cleared) = list().await;
     assert_eq!(names(&cleared), ["Anime", "TV", "Movies"]);
-    assert_eq!(cleared[1]["folder"], Value::Null);
+    assert_eq!(cleared[1]["folders"], json!([]));
     assert!(s.media.path().join("Show/e1.mkv").exists());
 }
 
@@ -455,4 +460,47 @@ async fn items_can_be_sorted_and_limited_to_unwatched() {
     let watched = json!({"position_ms": 0, "watched": true});
     s.call("PUT", &url, &token, watched).await;
     assert_eq!(titles("unwatched=true").await, ["b"]);
+}
+
+#[tokio::test]
+async fn a_library_can_span_folders_and_be_renamed() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("one/a.mkv", b"first folder file");
+    s.write("two/b.mkv", b"second folder");
+    let one = s.media.path().join("one");
+    let two = s.media.path().join("two");
+    let library = s.library(&token, &one).await;
+    let url = format!("/api/libraries/{library}");
+    let add = format!("{url}/folders");
+    s.call("POST", &add, &token, json!({"path": two})).await;
+    assert_eq!(s.scan(&token, library).await["added"], 2);
+
+    let first = s.items(&token).await[0]["id"].as_i64().unwrap();
+    let progress = format!("/api/items/{first}/progress");
+    let watched = json!({"position_ms": 0, "watched": true});
+    s.call("PUT", &progress, &token, watched).await;
+    fs::rename(one.join("a.mkv"), two.join("a.mkv")).unwrap();
+    let report = s.scan(&token, library).await;
+    assert_eq!(
+        (report["moved"].as_i64(), report["added"].as_i64()),
+        (Some(1), Some(0))
+    );
+    assert_eq!(s.items(&token).await[0]["watched"], true);
+
+    fs::remove_dir_all(&two).unwrap();
+    let report = s.scan(&token, library).await;
+    assert_eq!(
+        (report["errors"].as_i64(), report["missing"].as_i64()),
+        (Some(1), Some(0))
+    );
+    assert_eq!(s.items(&token).await.len(), 2);
+
+    let (status, _) = s.call("PUT", &url, &token, json!({"name": "movies"})).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = s.call("PUT", &url, &token, json!({"name": "Kids"})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = s.call("DELETE", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(s.items(&token).await.is_empty());
 }
