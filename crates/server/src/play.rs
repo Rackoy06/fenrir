@@ -21,6 +21,16 @@ pub struct Probe {
 }
 
 impl Probe {
+    /// For the log: the kinds of picture and sound.
+    pub fn summary(&self) -> String {
+        format!(
+            "video {}, audio {} with {} channels",
+            self.video.as_deref().unwrap_or("none"),
+            self.audio.as_deref().unwrap_or("none"),
+            self.channels
+        )
+    }
+
     pub fn audio_needs_converting(&self) -> bool {
         self.audio
             .as_deref()
@@ -132,7 +142,7 @@ pub async fn start(
     if probe.channels > 6 {
         command.args(["-ac", "6"]);
     }
-    command.args(["-f", "hls", "-hls_time", "6", "-hls_playlist_type", "event"]);
+    command.args(["-f", "hls", "-hls_time", "2", "-hls_playlist_type", "event"]);
     command.args(["-hls_segment_type", "fmp4", "-hls_flags", "temp_file"]);
     command.args(["-hls_segment_filename", "seg%05d.m4s", "index.m3u8"]);
     let child = command

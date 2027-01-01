@@ -1275,10 +1275,17 @@ async fn start_playing(
     Json(body): Json<PlayRequest>,
 ) -> Reply<Json<PlayInfo>> {
     let path = media_path(&app, &user.session, id).await?;
+    let began = Instant::now();
     let probe = play::probe(&path).await;
+    // One line per start, without the file's name, to show where time goes.
+    let what = probe
+        .as_ref()
+        .map_or_else(|| "unreadable by ffprobe".to_string(), |p| p.summary());
+    let examined = began.elapsed().as_secs_f32();
     let duration_ms = probe.as_ref().map_or(0, |p| p.duration_ms);
     let converting = body.convert || probe.as_ref().is_some_and(|p| p.audio_needs_converting());
     if !converting {
+        eprintln!("play: {what}; sent as it is; examined in {examined:.1}s");
         let Json(ticket) = ticket(State(app), user, UrlPath(id)).await?;
         return Ok(Json(PlayInfo {
             url: ticket.url,
@@ -1304,7 +1311,8 @@ async fn start_playing(
     }
     let offset_ms = (body.start_ms - REWIND_MS).max(0);
     let token = auth::random_hex::<32>();
-    let conversion = play::start(
+    let converting_from = Instant::now();
+    let started = play::start(
         &path,
         app.transcode_dir.join(&token),
         &probe,
@@ -1313,8 +1321,13 @@ async fn start_playing(
         user.session,
         id,
     )
-    .await
-    .ok_or(Failure(
+    .await;
+    eprintln!(
+        "play: {what}; converted; examined in {examined:.1}s; first piece {} after {:.1}s",
+        if started.is_some() { "ready" } else { "failed" },
+        converting_from.elapsed().as_secs_f32()
+    );
+    let conversion = started.ok_or(Failure(
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
         "the server could not convert this file",
     ))?;
