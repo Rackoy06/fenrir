@@ -41,12 +41,13 @@ jobs:
           node media.js "$MEDIA_PATH"
       - name: Build and start the container
         run: |
-          mkdir -p deploy/configs/fenrir
-          sudo chown 568:568 deploy/configs/fenrir
+          # No config folder beforehand: the image must cope on its own.
+          test ! -e deploy/configs/fenrir
           docker compose -f deploy/compose.yaml up -d --build --wait
       - name: Media mount is read-only and the process is unprivileged
         run: |
-          test "$(docker exec fenrir id -u)" = 568
+          # PID 1 is the server itself; all four user IDs must be 568.
+          test "$(docker exec fenrir awk '/^Uid:/ {print $2, $3, $4, $5}' /proc/1/status)" = "568 568 568 568"
           if docker exec fenrir touch /media/should-fail; then exit 1; fi
       - name: Browse and play against the container
         working-directory: tests/e2e

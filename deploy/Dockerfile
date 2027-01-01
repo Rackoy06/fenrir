@@ -15,9 +15,10 @@ FROM debian:trixie-slim
 LABEL org.opencontainers.image.source=https://github.com/Rackoy06/fenrir
 COPY --from=build /src/target/release/fenrir-server /usr/local/bin/
 COPY --from=build /web /usr/share/fenrir/web
+COPY --chmod=755 deploy/entrypoint.sh /usr/local/bin/fenrir-entrypoint
 COPY --from=build --chown=568:568 /config /config
 ENV FENRIR_DATA=/config FENRIR_BIND=0.0.0.0:8940 FENRIR_WEB_DIR=/usr/share/fenrir/web
-USER 568:568
+# Starts as root only to fix /config ownership; the server runs as PUID:PGID.
 EXPOSE 8940
 HEALTHCHECK --interval=30s --timeout=10s CMD ["fenrir-server", "health"]
-ENTRYPOINT ["fenrir-server"]
+ENTRYPOINT ["fenrir-entrypoint"]

@@ -6,16 +6,12 @@ services:
       dockerfile: deploy/Dockerfile
     image: fenrir-server:local
     container_name: fenrir
-    user: "${PUID:-568}:${PGID:-568}"
     environment:
       TZ: ${TZ:-Europe/London}
+      PUID: ${PUID:-568}
+      PGID: ${PGID:-568}
     volumes:
-      # Must already exist and belong to PUID:PGID; Docker must not create it.
-      - type: bind
-        source: ./configs/fenrir
-        target: /config
-        bind:
-          create_host_path: false
+      - ./configs/fenrir:/config
       - ${MEDIA_PATH:?set MEDIA_PATH}:/media:ro
     ports:
       # Loopback by default. Set FENRIR_BIND_IP to the NAS LAN address to use it
@@ -25,5 +21,7 @@ services:
     # SQLite needs somewhere for temporary files.
     tmpfs: [/tmp]
     cap_drop: [ALL]
+    # Only for the start-up ownership fix and the switch to PUID:PGID.
+    cap_add: [CHOWN, DAC_OVERRIDE, SETUID, SETGID]
     security_opt: ["no-new-privileges:true"]
     restart: unless-stopped
