@@ -5,6 +5,7 @@ mod metadata;
 mod play;
 mod scan;
 mod shoko;
+mod subtitles;
 #[cfg(test)]
 mod tests;
 mod tmdb;

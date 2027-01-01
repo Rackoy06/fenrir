@@ -178,6 +178,16 @@ ALTER TABLE watched ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE item_meta ADD COLUMN collection TEXT;
 ALTER TABLE item_meta ADD COLUMN collection_poster TEXT;
 "#,
+    // Audio and subtitles picked, per show or film.
+    r#"
+CREATE TABLE track_choice (
+    user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    scope TEXT NOT NULL,
+    audio TEXT,
+    subtitle TEXT,
+    PRIMARY KEY (user_id, scope)
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

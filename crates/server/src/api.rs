@@ -1,5 +1,6 @@
 //! HTTP routes. Every handler that exposes media checks the caller's library access.
 
+use crate::subtitles;
 use crate::{auth, metadata, play, scan, shoko, tmdb};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
@@ -37,7 +38,7 @@ pub struct App {
     /// Conversions in progress, by their unguessable id.
     conversions: Mutex<HashMap<String, play::Conversion>>,
     /// Where converted files are written.
-    transcode_dir: PathBuf,
+    pub(crate) transcode_dir: PathBuf,
     /// Why the last metadata fetch stopped short, for Settings.
     pub(crate) problem: Mutex<Option<String>>,
     /// One fetch at a time per library; libraries do not wait for each other.
@@ -96,6 +97,19 @@ impl App {
         self.busy.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The file a stream ticket stands for, and its item.
+    pub(crate) async fn ticketed(&self, token: &str) -> Reply<(PathBuf, i64)> {
+        let (session, item_id) = self
+            .tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(token)
+            .filter(|t| t.expires_at > now())
+            .map(|t| (t.session.clone(), t.item_id))
+            .ok_or(NOT_FOUND)?;
+        Ok((media_path(self, &session, item_id).await?, item_id))
+    }
+
     /// Takes one busy mark off a library.
     pub(crate) fn finished(&self, library: i64) {
         let mut busy = self.busy();
@@ -141,6 +155,7 @@ fn now_ms() -> i64 {
         .map_or(0, |d| d.as_millis() as i64)
 }
 
+#[derive(Clone)]
 pub struct User {
     pub(crate) id: i64,
     is_admin: bool,
@@ -241,6 +256,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/items/{id}/play", post(start_playing))
         .route("/api/play/{id}", axum::routing::delete(stop_playing))
         .route("/api/hls/{id}/{file}", get(hls))
+        .merge(subtitles::routes())
         .merge(metadata::routes())
         .merge(shoko::routes())
         .with_state(app);
@@ -1288,23 +1304,61 @@ async fn start_playing(
 ) -> Reply<Json<PlayInfo>> {
     let path = media_path(&app, &user.session, id).await?;
     let began = Instant::now();
-    let probe = play::probe(&path).await;
+    let mut probe = play::probe(&path).await;
+    // The sound and subtitles this viewer picked before, if this file has them.
+    let wanted = subtitles::chosen(&app.db(), user.id, id)?;
+    let default_audio = probe.as_ref().map_or(0, |p| p.audio_track);
+    let mut subtitle_track = None;
+    if let Some(p) = probe.as_mut() {
+        if let Some(track) = wanted
+            .audio
+            .as_ref()
+            .and_then(|name| play::matching(&p.audio_tracks, name))
+        {
+            p.use_audio(track);
+        }
+        subtitle_track = match &wanted.subtitle {
+            Some(name) => play::matching(&p.subtitle_tracks, name),
+            None => p
+                .subtitle_tracks
+                .iter()
+                .find(|t| t.default || t.forced)
+                .map(|t| t.number),
+        };
+    }
     // One line per start, without the file's name, to show where time goes.
     let what = probe
         .as_ref()
         .map_or_else(|| "unreadable by ffprobe".to_string(), |p| p.summary());
     let examined = began.elapsed().as_secs_f32();
     let duration_ms = probe.as_ref().map_or(0, |p| p.duration_ms);
-    let converting = body.convert || probe.as_ref().is_some_and(|p| p.audio_needs_converting());
+    // A browser playing the file itself would use its default track.
+    let converting = body.convert
+        || probe
+            .as_ref()
+            .is_some_and(|p| p.audio_needs_converting() || p.audio_track != default_audio);
+    let ticket = {
+        let Json(ticket) = ticket(State(app.clone()), user.clone(), UrlPath(id)).await?;
+        ticket.url
+    };
+    let listing = PlayInfo {
+        url: ticket.clone(),
+        converted: None,
+        offset_ms: 0,
+        duration_ms,
+        audio: probe
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.audio_tracks.clone()),
+        subtitles: probe
+            .as_ref()
+            .map_or_else(Vec::new, |p| p.subtitle_tracks.clone()),
+        audio_track: probe.as_ref().map_or(0, |p| p.audio_track),
+        subtitle_track,
+        subtitle_url: ticket.replacen("/api/stream/", "/api/subtitles/", 1),
+    };
     if !converting {
         eprintln!("play: {what}; sent as it is; examined in {examined:.1}s");
-        let Json(ticket) = ticket(State(app), user, UrlPath(id)).await?;
-        return Ok(Json(PlayInfo {
-            url: ticket.url,
-            converted: None,
-            offset_ms: 0,
-            duration_ms,
-        }));
+        return Ok(Json(listing));
     }
     let probe = probe.ok_or(Failure(
         StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -1348,7 +1402,7 @@ async fn start_playing(
         url: format!("/api/hls/{token}/index.m3u8"),
         converted: Some(token),
         offset_ms,
-        duration_ms,
+        ..listing
     }))
 }
 
@@ -1407,18 +1461,16 @@ async fn stream(
     UrlPath(token): UrlPath<String>,
     request: Request,
 ) -> Reply<Response> {
-    let (session, item_id) = app
-        .tickets
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&token)
-        .filter(|t| t.expires_at > now())
-        .map(|t| (t.session.clone(), t.item_id))
-        .ok_or(NOT_FOUND)?;
-    let path = media_path(&app, &session, item_id).await?;
-    let response = ServeFile::new(path)
+    let (path, _) = app.ticketed(&token).await?;
+    let mut response = ServeFile::new(path)
         .oneshot(request)
         .await
-        .expect("infallible");
-    Ok(response.into_response())
+        .expect("infallible")
+        .into_response();
+    // The desktop client's player asks from another origin, for subtitles' sake.
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_ORIGIN,
+        HeaderValue::from_static("*"),
+    );
+    Ok(response)
 }

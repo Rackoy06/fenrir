@@ -1,7 +1,16 @@
 #!/usr/bin/env bash
-# A film whose sound browsers cannot play (AC3 in MKV): convert-media.sh <dir>
+# A film whose sound browsers cannot play (AC3 in MKV), with English and
+# Japanese sound and English subtitles: convert-media.sh <dir>
 set -euo pipefail
 mkdir -p "$1"
+subs="$(mktemp --suffix=.srt)"
+printf '1\n00:00:00,000 --> 00:00:29,000\nHello there\n' > "$subs"
 "${FENRIR_FFMPEG:-ffmpeg}" -loglevel error -y \
-  -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine -t 30 \
-  -c:v libx264 -pix_fmt yuv420p -g 50 -c:a ac3 "$1/Surround Film.mkv"
+  -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine=frequency=440 \
+  -f lavfi -i sine=frequency=880 -i "$subs" -t 30 \
+  -map 0:v -map 1:a -map 2:a -map 3:s \
+  -c:v libx264 -pix_fmt yuv420p -g 50 -c:a ac3 -c:s srt \
+  -metadata:s:a:0 language=eng -metadata:s:a:1 language=jpn -metadata:s:s:0 language=eng \
+  -disposition:a:0 default -disposition:a:1 0 -disposition:s:0 0 \
+  "$1/Surround Film.mkv"
+rm -f "$subs"

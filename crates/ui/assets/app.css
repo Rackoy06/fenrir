@@ -172,8 +172,11 @@ details[open] > summary { margin-bottom: .4rem; }
 
 /* Player */
 .player { padding: max(1rem, env(safe-area-inset-top)) max(1.4rem, env(safe-area-inset-right)) max(1rem, env(safe-area-inset-bottom)) max(1.4rem, env(safe-area-inset-left)); }
-.player header { display: flex; align-items: center; gap: .8rem; margin-bottom: .8rem; }
-.player header strong { font-size: 1.15rem; }
+.player header { flex-wrap: wrap; display: flex; align-items: center; gap: .8rem; margin-bottom: .8rem; }
+.player header strong { font-size: 1.15rem; margin-right: auto; }
+.tracks { display: flex; flex-wrap: wrap; gap: .8rem; }
+.tracks label { display: flex; align-items: center; gap: .45rem; color: var(--dim); }
+.tracks select { color: var(--fg); max-width: 16rem; }
 .player video { display: block; width: 100%; max-height: 84vh; background: #000; border-radius: var(--radius); }
 
 @media (max-width: 40rem) {

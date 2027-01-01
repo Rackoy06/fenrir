@@ -1,6 +1,7 @@
 //! Playback conversion: when a browser cannot play a file as it is, the picture
 //! is copied unchanged and the sound converted to AAC, served as HLS.
 
+use fenrir_domain::api::{Track, TrackName};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -20,9 +21,35 @@ pub struct Probe {
     pub channels: i64,
     /// Which of the audio tracks `audio` describes.
     pub audio_track: usize,
+    pub audio_tracks: Vec<Track>,
+    /// The codec and channel count of each of `audio_tracks`.
+    audio_formats: Vec<(Option<String>, i64)>,
+    /// Those made of text.
+    pub subtitle_tracks: Vec<Track>,
+}
+
+const TEXT_SUBTITLES: &[&str] = &["subrip", "ass", "ssa", "mov_text", "webvtt", "text"];
+
+/// The track a viewer's earlier choice points to: the same language and name,
+/// else the same language.
+pub fn matching(tracks: &[Track], wanted: &TrackName) -> Option<usize> {
+    let language = || tracks.iter().filter(|t| t.language == wanted.language);
+    language()
+        .find(|t| t.title == wanted.title)
+        .or_else(|| language().next())
+        .map(|t| t.number)
 }
 
 impl Probe {
+    /// Makes another audio track the one that is described and converted.
+    pub fn use_audio(&mut self, track: usize) {
+        if let Some((codec, channels)) = self.audio_formats.get(track) {
+            self.audio = codec.clone();
+            self.channels = *channels;
+            self.audio_track = track;
+        }
+    }
+
     /// For the log: the kinds of picture and sound.
     pub fn summary(&self) -> String {
         format!(
@@ -62,7 +89,26 @@ fn parse(json: &[u8]) -> Option<Probe> {
         .as_str()
         .and_then(|d| d.parse().ok())
         .unwrap_or(0.0);
+    let track = |number: usize, s: &serde_json::Value| Track {
+        number,
+        language: s["tags"]["language"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        title: s["tags"]["title"].as_str().unwrap_or_default().to_owned(),
+        default: s["disposition"]["default"] == 1,
+        forced: s["disposition"]["forced"] == 1,
+    };
     Some(Probe {
+        audio_tracks: of("audio").enumerate().map(|(n, s)| track(n, s)).collect(),
+        audio_formats: of("audio")
+            .map(|s| (name(s), s["channels"].as_i64().unwrap_or(0)))
+            .collect(),
+        subtitle_tracks: of("subtitle")
+            .enumerate()
+            .filter(|(_, s)| name(s).is_some_and(|c| TEXT_SUBTITLES.contains(&c.as_str())))
+            .map(|(n, s)| track(n, s))
+            .collect(),
         duration_ms: (seconds * 1000.0) as i64,
         video: video.and_then(name),
         audio: audio.and_then(name),
@@ -77,7 +123,7 @@ pub async fn probe(path: &Path) -> Option<Probe> {
         .args(["-v", "error", "-protocol_whitelist", "file"])
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,channels:stream_disposition=default,attached_pic",
+            "format=duration:stream=codec_type,codec_name,channels:stream_tags=language,title:stream_disposition=default,forced,attached_pic",
         ])
         .args(["-of", "json"])
         .arg(path)
@@ -89,6 +135,28 @@ pub async fn probe(path: &Path) -> Option<Probe> {
         .ok()?
         .ok()?;
     output.status.success().then(|| parse(&output.stdout))?
+}
+
+/// A text subtitle track as WebVTT. Styling from ASS is not carried over.
+pub async fn subtitles(path: &Path, number: usize) -> Option<String> {
+    let run = Command::new(program("FENRIR_FFMPEG", "ffmpeg"))
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-protocol_whitelist", "file", "-i"])
+        .arg(path)
+        .arg("-map")
+        .arg(format!("0:s:{number}"))
+        .args(["-f", "webvtt", "pipe:1"])
+        .stdin(Stdio::null())
+        .kill_on_drop(true)
+        .output();
+    let output = tokio::time::timeout(Duration::from_secs(900), run)
+        .await
+        .ok()?
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
 }
 
 /// One running (or finished) conversion. Dropping it stops ffmpeg and removes
@@ -216,7 +284,9 @@ mod tests {
         assert_eq!(probe.video.as_deref(), Some("h264"));
         assert_eq!(probe.audio.as_deref(), Some("dts"));
         assert_eq!(probe.audio_track, 1);
-        assert!(probe.audio_needs_converting());
+        let mut probe = probe;
+        probe.use_audio(0);
+        assert!(!probe.audio_needs_converting());
         assert!(!Probe::default().audio_needs_converting());
     }
 

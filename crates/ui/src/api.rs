@@ -235,8 +235,15 @@ impl Api {
     pub async fn play(&self, item: i64, request: &PlayRequest) -> Result<PlayInfo, String> {
         let path = format!("/api/items/{item}/play");
         let mut info: PlayInfo = self.json(Method::POST, &path, Some(request)).await?;
-        info.url = format!("{}{}", self.server.trim_end_matches('/'), info.url);
+        let server = self.server.trim_end_matches('/');
+        info.url = format!("{server}{}", info.url);
+        info.subtitle_url = format!("{server}{}", info.subtitle_url);
         Ok(info)
+    }
+
+    pub async fn choose_tracks(&self, item: i64, choice: &TrackChoice) -> Result<(), String> {
+        let path = format!("/api/items/{item}/choice");
+        self.change(Method::PUT, path, Some(choice)).await
     }
 
     pub async fn stop(&self, conversion: &str) -> Result<(), String> {

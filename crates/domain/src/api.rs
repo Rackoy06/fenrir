@@ -276,6 +276,32 @@ pub struct PlayRequest {
     pub convert: bool,
 }
 
+/// One audio or subtitle track of a file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Track {
+    /// Its place among the tracks of its kind.
+    pub number: usize,
+    pub language: String,
+    pub title: String,
+    pub default: bool,
+    /// Only signs and foreign speech.
+    pub forced: bool,
+}
+
+/// A track described in a way that carries from one episode to the next.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackName {
+    /// `off` for no subtitles.
+    pub language: String,
+    pub title: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TrackChoice {
+    pub audio: Option<TrackName>,
+    pub subtitle: Option<TrackName>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayInfo {
     /// Path relative to the server root.
@@ -286,6 +312,13 @@ pub struct PlayInfo {
     pub offset_ms: i64,
     /// Length of the whole film; 0 if unknown.
     pub duration_ms: i64,
+    pub audio: Vec<Track>,
+    /// Text subtitles only; picture subtitles cannot be shown yet.
+    pub subtitles: Vec<Track>,
+    pub audio_track: usize,
+    pub subtitle_track: Option<usize>,
+    /// A subtitle track's number goes on the end.
+    pub subtitle_url: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
