@@ -341,6 +341,7 @@ async function browser_(browser) {
   // The menu stays on screen, and takes something off the strip.
   const strip = page.locator(".shelf", { has: page.getByRole("heading", { name: "Continue watching" }) });
   const started = await strip.locator(".cell").count();
+  const [given] = await (await call(page, "GET", "/continue")).json();
   const leftmost = strip.locator(".cell").first();
   await leftmost.hover();
   await leftmost.getByRole("button", { name: /^Options for/ }).click();
@@ -354,6 +355,8 @@ async function browser_(browser) {
     return (shelf?.querySelectorAll(".cell").length ?? 0) < before;
   }, started);
   ok("home: something given up on can be taken off Continue watching", true);
+  // Put back: the restart checks expect something part-watched.
+  await call(page, "PUT", `/items/${given.id}/progress`, { position_ms: given.position_ms, watched: false });
 
   await page.reload();
   await tilesReady(page);
