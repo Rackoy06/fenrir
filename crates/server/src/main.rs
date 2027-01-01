@@ -1,4 +1,5 @@
 mod api;
+mod appearance;
 mod auth;
 mod db;
 mod metadata;

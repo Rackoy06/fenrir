@@ -75,6 +75,62 @@ pub struct Folder {
 pub struct ServerSettings {
     /// How often every library is scanned. 0 turns it off.
     pub scan_minutes: i64,
+    /// Whether people's colours follow their account to other devices.
+    #[serde(default = "yes")]
+    pub sync_appearance: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+/// A viewer's colours. An absent one is Fenrir's own.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Appearance {
+    /// The format of a shared set of colours; there is one so far.
+    #[serde(default = "first")]
+    pub version: u32,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub accent: Option<String>,
+    #[serde(default)]
+    pub logo: Option<String>,
+}
+
+fn first() -> u32 {
+    1
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Appearance {
+            version: 1,
+            background: None,
+            accent: None,
+            logo: None,
+        }
+    }
+}
+
+impl Appearance {
+    /// Each colour is `#rrggbb`, so nothing else can reach a stylesheet.
+    pub fn is_valid(&self) -> bool {
+        let colours = [&self.background, &self.accent, &self.logo];
+        self.version == 1
+            && colours.into_iter().flatten().all(|c| {
+                c.len() == 7
+                    && c.starts_with('#')
+                    && c.chars().skip(1).all(|d| d.is_ascii_hexdigit())
+            })
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncedAppearance {
+    pub sync: bool,
+    pub appearance: Option<Appearance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -1,6 +1,6 @@
 //! HTTP routes. Every handler that exposes media checks the caller's library access.
 
-use crate::subtitles;
+use crate::{appearance, subtitles};
 use crate::{auth, metadata, play, scan, shoko, tmdb};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
 use axum::http::{HeaderValue, StatusCode, header, request::Parts};
@@ -24,6 +24,7 @@ struct Ticket {
     session: String,
     item_id: i64,
     expires_at: i64,
+    fonts: Vec<usize>,
 }
 
 pub struct App {
@@ -43,6 +44,8 @@ pub struct App {
     pub(crate) extracting: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Reading one goes through a whole film, so only a few run together.
     pub(crate) extractors: tokio::sync::Semaphore,
+    /// Fonts are quick to take out, and must not queue behind subtitles.
+    pub(crate) font_extractors: tokio::sync::Semaphore,
     /// Why the last metadata fetch stopped short, for Settings.
     pub(crate) problem: Mutex<Option<String>>,
     /// One fetch at a time per library; libraries do not wait for each other.
@@ -75,6 +78,7 @@ impl App {
             transcode_dir,
             extracting: Default::default(),
             extractors: tokio::sync::Semaphore::new(2),
+            font_extractors: tokio::sync::Semaphore::new(2),
             fetching: Default::default(),
             problem: Default::default(),
             tmdb,
@@ -101,6 +105,23 @@ impl App {
 
     pub(crate) fn busy(&self) -> MutexGuard<'_, Vec<i64>> {
         self.busy.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn allow_fonts(&self, url: &str, fonts: &[usize]) {
+        let token = url.rsplit('/').next().unwrap_or_default();
+        let mut tickets = self.tickets.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ticket) = tickets.get_mut(token) {
+            ticket.fonts = fonts.to_vec();
+        }
+    }
+
+    /// Whether this ticket's file was found to carry that font.
+    pub(crate) fn has_font(&self, token: &str, number: usize) -> bool {
+        self.tickets
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(token)
+            .is_some_and(|t| t.fonts.contains(&number))
     }
 
     /// A lock shared by everyone after the same extracted file.
@@ -273,6 +294,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/play/{id}", axum::routing::delete(stop_playing))
         .route("/api/hls/{id}/{file}", get(hls))
         .merge(subtitles::routes())
+        .merge(appearance::routes())
         .merge(metadata::routes())
         .merge(shoko::routes())
         .with_state(app);
@@ -892,6 +914,7 @@ fn settings(db: &Connection) -> rusqlite::Result<ServerSettings> {
         .optional()?;
     Ok(ServerSettings {
         scan_minutes: stored.unwrap_or(DEFAULT_SCAN_MINUTES),
+        sync_appearance: appearance::synced(db)?,
     })
 }
 
@@ -915,6 +938,11 @@ async fn put_settings(
         "INSERT INTO settings (key, value) VALUES ('scan_minutes', ?1)
          ON CONFLICT DO UPDATE SET value = excluded.value",
         [body.scan_minutes],
+    )?;
+    app.db().execute(
+        "INSERT INTO settings (key, value) VALUES ('sync_appearance', ?1)
+         ON CONFLICT DO UPDATE SET value = excluded.value",
+        [body.sync_appearance],
     )?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1266,6 +1294,7 @@ async fn ticket(
             session: user.session,
             item_id: id,
             expires_at: now() + TICKET_SECONDS,
+            fonts: Vec::new(),
         },
     );
     Ok(Json(StreamTicket {
@@ -1356,6 +1385,7 @@ async fn start_playing(
         .map_or_else(|| "unreadable by ffprobe".to_string(), |p| p.summary());
     let examined = began.elapsed().as_secs_f32();
     let duration_ms = probe.as_ref().map_or(0, |p| p.duration_ms);
+    let fonts = probe.as_ref().map_or_else(Vec::new, |p| p.fonts.clone());
     // A browser playing the file itself would use its default track.
     let converting = body.convert
         || probe
@@ -1365,6 +1395,7 @@ async fn start_playing(
         let Json(ticket) = ticket(State(app.clone()), user.clone(), UrlPath(id)).await?;
         ticket.url
     };
+    app.allow_fonts(&ticket, &fonts);
     let listing = PlayInfo {
         url: ticket.clone(),
         converted: None,
@@ -1379,7 +1410,7 @@ async fn start_playing(
         audio_track: probe.as_ref().map_or(0, |p| p.audio_track),
         subtitle_track,
         subtitle_url: ticket.replacen("/api/stream/", "/api/subtitles/", 1),
-        fonts: probe.as_ref().map_or_else(Vec::new, |p| p.fonts.clone()),
+        fonts,
     };
     if !converting {
         eprintln!("play: {what}; sent as it is; examined in {examined:.1}s");

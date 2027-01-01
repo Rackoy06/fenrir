@@ -878,6 +878,25 @@ async fn shows_and_episodes_are_named_and_ordered() {
 }
 
 #[tokio::test]
+async fn colours_follow_the_account_unless_turned_off() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    let mine = json!({"version": 1, "accent": "#ff9d6b", "background": null, "logo": null});
+    let (status, _) = s.call("PUT", "/api/appearance", &token, mine.clone()).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, found) = s.call("GET", "/api/appearance", &token, Value::Null).await;
+    assert_eq!(found, json!({"sync": true, "appearance": mine}));
+    // Nothing but colours gets in, since they end up in a stylesheet.
+    let bad = json!({"accent": "red; } body { display: none"});
+    let (status, _) = s.call("PUT", "/api/appearance", &token, bad).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let off = json!({"scan_minutes": 0, "sync_appearance": false});
+    s.call("PUT", "/api/settings", &token, off).await;
+    let (_, found) = s.call("GET", "/api/appearance", &token, Value::Null).await;
+    assert_eq!(found, json!({"sync": false, "appearance": null}));
+}
+
+#[tokio::test]
 async fn only_a_working_key_is_saved_and_it_is_never_returned() {
     let s = with_metadata().await;
     let token = s.admin().await;

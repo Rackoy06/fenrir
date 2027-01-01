@@ -16,6 +16,9 @@ use std::path::{Path, PathBuf};
 /// Numbers from here on are files beside the video, not tracks inside it.
 const BESIDE: usize = 1000;
 
+/// Large enough for a full Japanese or Chinese font.
+const LARGEST_FONT: u64 = 30 * 1024 * 1024;
+
 /// Subtitle files next to a video and named after it, such as
 /// `Film.en.forced.srt` beside `Film.mkv`.
 pub fn beside(video: &Path) -> Vec<(PathBuf, Track)> {
@@ -157,17 +160,14 @@ async fn subtitles(
         Some(index) => (beside(&path).into_iter().nth(index).ok_or(NOT_FOUND)?.0, 0),
         None => (path, number),
     };
-    // The film is read once, keeping all the styling; WebVTT is made from that.
-    let ass = extract(&app, &source, item, number, track).await?;
+    let (ass, vtt) = extract(&app, &source, item, number, track).await?;
+    let read =
+        |file: PathBuf| async move { tokio::fs::read_to_string(file).await.map_err(|_| FAILED) };
     let (kind, text) = if wanted.format.as_deref() == Some("ass") {
-        let text = tokio::fs::read_to_string(&ass).await.map_err(|_| FAILED)?;
-        ("text/x-ssa; charset=utf-8", text)
+        ("text/x-ssa; charset=utf-8", read(ass).await?)
     } else {
-        let vtt = play::subtitles(&ass, 0, "webvtt").await.ok_or(FAILED)?;
-        (
-            "text/vtt; charset=utf-8",
-            shifted(&vtt, wanted.offset.max(0)),
-        )
+        let text = shifted(&read(vtt).await?, wanted.offset.max(0));
+        ("text/vtt; charset=utf-8", text)
     };
     Ok(served(kind, text.into_bytes()))
 }
@@ -178,14 +178,21 @@ async fn font(
     UrlPath((ticket, number)): UrlPath<(String, usize)>,
 ) -> Reply<Response> {
     let (path, item) = app.ticketed(&ticket).await?;
+    if !app.has_font(&ticket, number) {
+        return Err(NOT_FOUND);
+    }
     let kept = kept(&app, &path, item, &format!("font{number}")).await?;
     let lock = app.one_at_a_time(&kept);
     let _one_reader = lock.lock().await;
     if tokio::fs::metadata(&kept).await.is_err() {
+        let _turn = app.font_extractors.acquire().await.map_err(|_| FAILED)?;
         let part = partial(&kept).await;
-        if !play::attachment(&path, number, &part).await
-            || tokio::fs::rename(&part, &kept).await.is_err()
-        {
+        let small = play::attachment(&path, number, &part).await
+            && tokio::fs::metadata(&part)
+                .await
+                .is_ok_and(|m| m.len() <= LARGEST_FONT);
+        if !small || tokio::fs::rename(&part, &kept).await.is_err() {
+            let _ = tokio::fs::remove_file(&part).await;
             return Err(NOT_FOUND);
         }
     }
@@ -231,38 +238,43 @@ async fn partial(kept: &Path) -> PathBuf {
     {
         eprintln!("cannot keep subtitles: {e}");
     }
-    kept.with_extension(crate::auth::random_hex::<8>())
+    let mut name = kept.as_os_str().to_owned();
+    name.push(format!(".{}", crate::auth::random_hex::<8>()));
+    PathBuf::from(name)
 }
 
-/// Reading a track means reading the whole file, so the result is kept.
-async fn extract(app: &App, path: &Path, item: i64, number: usize, track: usize) -> Reply<PathBuf> {
-    let kept = kept(app, path, item, &format!("{number}.ass")).await?;
-    // The extension must stay `.ass`: ffmpeg reads the result back by it.
-    let kept = kept.with_file_name(format!(
-        "{}.ass",
-        kept.file_name().unwrap_or_default().to_string_lossy()
-    ));
-    if tokio::fs::metadata(&kept).await.is_ok() {
-        return Ok(kept);
-    }
-    let lock = app.one_at_a_time(&kept);
-    let _one_reader = lock.lock().await;
-    let _turn = app.extractors.acquire().await.map_err(|_| FAILED)?;
-    // Someone else may have read it while this waited.
-    if tokio::fs::metadata(&kept).await.is_ok() {
-        return Ok(kept);
-    }
-    let text = play::subtitles(path, track, "ass").await.ok_or(FAILED)?;
-    let part = partial(&kept).await;
-    let saved = async {
-        tokio::fs::write(&part, &text).await?;
-        tokio::fs::rename(&part, &kept).await
+/// Reading a track means reading the whole file, so both forms are kept.
+async fn extract(
+    app: &App,
+    path: &Path,
+    item: i64,
+    number: usize,
+    track: usize,
+) -> Reply<(PathBuf, PathBuf)> {
+    let base = kept(app, path, item, &format!("track{number}")).await?;
+    let named = |end: &str| {
+        let mut name = base.clone().into_os_string();
+        name.push(end);
+        PathBuf::from(name)
     };
-    saved.await.map_err(|e| {
-        eprintln!("cannot keep subtitles: {e}");
-        FAILED
-    })?;
-    Ok(kept)
+    let (ass, vtt) = (named(".ass"), named(".vtt"));
+    let lock = app.one_at_a_time(&base);
+    let _one_reader = lock.lock().await;
+    if tokio::fs::metadata(&vtt).await.is_ok() {
+        return Ok((ass, vtt));
+    }
+    let _turn = app.extractors.acquire().await.map_err(|_| FAILED)?;
+    let (new_ass, new_vtt) = (partial(&ass).await, partial(&vtt).await);
+    // The WebVTT file goes in last: its presence says both are whole.
+    let done = play::subtitles(path, track, &new_ass, &new_vtt).await
+        && tokio::fs::rename(&new_ass, &ass).await.is_ok()
+        && tokio::fs::rename(&new_vtt, &vtt).await.is_ok();
+    if done {
+        return Ok((ass, vtt));
+    }
+    let _ = tokio::fs::remove_file(&new_ass).await;
+    let _ = tokio::fs::remove_file(&new_vtt).await;
+    Err(FAILED)
 }
 
 /// `hh:mm:ss.mmm` or `mm:ss.mmm`, in milliseconds.

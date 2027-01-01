@@ -308,6 +308,12 @@ async function browser_(browser) {
   await page.getByLabel("Automatic scanning").selectOption("360");
   await page.getByText("Saved").waitFor();
   ok("web: scan schedule saves", true);
+  const colour = () => page.evaluate(() => getComputedStyle(document.querySelector(".wordmark")).color);
+  const before = await colour();
+  await page.getByRole("button", { name: "Midnight" }).click();
+  ok("colours: one press changes them, and the logo stays", (await colour()) !== before && (await page.locator(".sidebar .wordmark").isVisible()));
+  await page.screenshot({ path: `${shots}/web-colours.png` });
+  await page.getByRole("button", { name: "Silver" }).click();
   await page.screenshot({ path: `${shots}/web-settings.png` });
   await nav.filter({ hasText: "TV" }).click();
   await metadata(page);

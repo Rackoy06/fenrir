@@ -8,6 +8,7 @@ mod icons;
 mod page;
 mod session;
 mod settings;
+mod theme;
 
 use api::Api;
 use dioxus::prelude::*;
@@ -107,8 +108,17 @@ fn app() -> Element {
         pending: use_signal(|| None),
     };
 
+    let colours = use_context_provider(|| Signal::new(theme::load()));
+    // Signing in brings the account's colours.
+    use_effect(move || {
+        if let Some((api, _)) = session() {
+            spawn(theme::fetch(api, colours));
+        }
+    });
+
     rsx! {
         style { {include_str!("../assets/app.css")} }
+        style { {theme::css(&colours())} }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
             (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
@@ -947,7 +957,7 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                                         kind: "subtitles",
                                         label: "Subtitles",
                                         src: "{src}",
-                                        default: !styled,
+                                        default: true,
                                         onmounted: move |_| {
                                             document::eval(draw.as_deref().unwrap_or(
                                                 "window.fenrirStyled?.stop(); for (const t of document.getElementById('player').textTracks) t.mode = 'showing';",

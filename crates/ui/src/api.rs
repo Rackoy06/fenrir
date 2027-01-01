@@ -241,6 +241,15 @@ impl Api {
         Ok(info)
     }
 
+    pub async fn appearance(&self) -> Result<SyncedAppearance, String> {
+        self.json(Method::GET, "/api/appearance", None::<&()>).await
+    }
+
+    pub async fn save_appearance(&self, appearance: &Appearance) -> Result<(), String> {
+        let path = "/api/appearance".to_string();
+        self.change(Method::PUT, path, Some(appearance)).await
+    }
+
     pub async fn choose_tracks(&self, item: i64, choice: &TrackChoice) -> Result<(), String> {
         let path = format!("/api/items/{item}/choice");
         self.change(Method::PUT, path, Some(choice)).await

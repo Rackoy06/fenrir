@@ -160,27 +160,25 @@ pub async fn probe(path: &Path) -> Option<Probe> {
     output.status.success().then(|| parse(&output.stdout))?
 }
 
-/// A text subtitle track in `format`: `ass`, which keeps its styling, or
-/// `webvtt`.
-pub async fn subtitles(path: &Path, number: usize, format: &str) -> Option<String> {
+/// Takes a text subtitle track out twice in one read of the file: as ASS, which
+/// keeps its styling, and as WebVTT, made from the original rather than from
+/// the ASS.
+pub async fn subtitles(path: &Path, number: usize, ass: &Path, vtt: &Path) -> bool {
+    let track = format!("0:s:{number}");
     let run = Command::new(program("FENRIR_FFMPEG", "ffmpeg"))
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
         .args(["-protocol_whitelist", "file", "-i"])
         .arg(path)
-        .arg("-map")
-        .arg(format!("0:s:{number}"))
-        .args(["-f", format, "pipe:1"])
+        .args(["-map", &track, "-f", "ass"])
+        .arg(ass)
+        .args(["-map", &track, "-f", "webvtt"])
+        .arg(vtt)
         .stdin(Stdio::null())
         .kill_on_drop(true)
         .output();
-    let output = tokio::time::timeout(Duration::from_secs(900), run)
+    tokio::time::timeout(Duration::from_secs(900), run)
         .await
-        .ok()?
-        .ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        .is_ok_and(|r| r.is_ok_and(|o| o.status.success()))
 }
 
 /// Writes one attached file to `out`. The name inside the video is never used.

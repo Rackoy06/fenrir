@@ -170,6 +170,7 @@ pub fn Settings(
             }
             Metadata { api: api(), on_change }
         }
+        crate::theme::Picker { api: api() }
         }
     }
 }
@@ -549,11 +550,15 @@ const SCHEDULES: [(i64, &str); 5] = [
 #[component]
 fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
     let api = use_signal(|| api);
-    let current = use_resource(move || async move { api().settings().await });
+    let mut current = use_resource(move || async move { api().settings().await });
     // Drawn only once the stored value is known, so it is never misreported.
     let Some(Ok(settings)) = current() else {
         return rsx! {};
     };
+    let ServerSettings {
+        scan_minutes,
+        sync_appearance,
+    } = settings;
     rsx! {
         label { class: "panel spread",
             "Check for new files automatically"
@@ -561,14 +566,29 @@ fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
                 "aria-label": "Automatic scanning",
                 onchange: move |e| async move {
                     let Ok(scan_minutes) = e.value().parse() else { return };
-                    match api().save_settings(ServerSettings { scan_minutes }).await {
+                    match api().save_settings(ServerSettings { scan_minutes, sync_appearance }).await {
                         Ok(()) => notice.set("Saved".into()),
                         Err(e) => notice.set(e),
                     }
                 },
                 for (minutes, label) in SCHEDULES {
-                    option { value: "{minutes}", selected: settings.scan_minutes == minutes, "{label}" }
+                    option { value: "{minutes}", selected: scan_minutes == minutes, "{label}" }
                 }
+            }
+        }
+        label { class: "panel spread",
+            "Colours follow each person to their other devices"
+            input {
+                r#type: "checkbox",
+                checked: sync_appearance,
+                onchange: move |e| async move {
+                    let sync_appearance = e.checked();
+                    match api().save_settings(ServerSettings { scan_minutes, sync_appearance }).await {
+                        Ok(()) => notice.set("Saved".into()),
+                        Err(e) => notice.set(e),
+                    }
+                    current.restart();
+                },
             }
         }
     }

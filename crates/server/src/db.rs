@@ -188,6 +188,13 @@ CREATE TABLE track_choice (
     PRIMARY KEY (user_id, scope)
 );
 "#,
+    // Each viewer's colours.
+    r#"
+CREATE TABLE appearance (
+    user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    colours TEXT NOT NULL
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
