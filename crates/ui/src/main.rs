@@ -189,18 +189,8 @@ fn Home(
 
     rsx! {
         main { class: "home",
-            header {
+            aside { class: "sidebar",
                 h1 { brand::Wordmark {} }
-                button {
-                    onclick: move |_| async move {
-                        // Signing out locally must work even if the server is unreachable.
-                        let _ = api_signal().logout().await;
-                        sign_out();
-                    },
-                    "Sign out"
-                }
-            }
-            div { class: "shell",
                 nav { "aria-label": "Libraries",
                     button { "aria-current": page_of(View::All), onclick: move |_| open(View::All), "Home" }
                     for library in all.iter().filter(|l| l.ready && !l.hidden).cloned() {
@@ -213,6 +203,16 @@ fn Home(
                     }
                     button { class: "settings-link", "aria-current": page_of(View::Settings), onclick: move |_| open(View::Settings), "Settings" }
                 }
+                button {
+                    class: "sign-out",
+                    onclick: move |_| async move {
+                        // Signing out locally must work even if the server is unreachable.
+                        let _ = api_signal().logout().await;
+                        sign_out();
+                    },
+                    "Sign out"
+                }
+            }
                 section {
                     if current == View::Settings {
                         settings::Settings {
@@ -287,7 +287,6 @@ fn Home(
                         }
                     }
                 }
-            }
         }
     }
 }

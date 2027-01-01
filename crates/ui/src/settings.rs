@@ -89,8 +89,31 @@ pub fn Settings(
                         span {
                             class: "handle",
                             draggable: "true",
-                            title: "Drag to reorder",
-                            "aria-hidden": "true",
+                            title: "Drag to reorder, or focus and press the up and down keys",
+                            role: "button",
+                            tabindex: "0",
+                            "aria-label": "Reorder {library.name}",
+                            // Without a pointer, the arrow keys move the library.
+                            onkeydown: {
+                                let layout = layout.clone();
+                                move |e: KeyboardEvent| {
+                                    let to = match e.key() {
+                                        Key::ArrowUp => index.checked_sub(1),
+                                        Key::ArrowDown => (index < last).then_some(index + 1),
+                                        _ => None,
+                                    };
+                                    if matches!(e.key(), Key::ArrowUp | Key::ArrowDown) {
+                                        e.prevent_default();
+                                    }
+                                    let mut next = layout.clone();
+                                    async move {
+                                        if let Some(to) = to {
+                                            next.swap(index, to);
+                                            save_layout(next).await;
+                                        }
+                                    }
+                                }
+                            },
                             ondragstart: move |e| {
                                 // Firefox only starts a drag that carries data.
                                 let _ = e.data_transfer().set_data("text/plain", "library");
@@ -111,26 +134,6 @@ pub fn Settings(
                                 },
                             }
                             "Show"
-                        }
-                        button {
-                            "aria-label": "Move {library.name} up",
-                            disabled: index == 0,
-                            onclick: {
-                                let mut next = layout.clone();
-                                next.swap(index, index.saturating_sub(1));
-                                move |_| save_layout(next.clone())
-                            },
-                            "↑"
-                        }
-                        button {
-                            "aria-label": "Move {library.name} down",
-                            disabled: index == last,
-                            onclick: {
-                                let mut next = layout.clone();
-                                next.swap(index, (index + 1).min(last));
-                                move |_| save_layout(next.clone())
-                            },
-                            "↓"
                         }
                     }
                     if is_admin {

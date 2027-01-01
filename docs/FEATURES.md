@@ -8,7 +8,7 @@ in its target setting. Anything not listed is not started.
 | First account becomes admin, Argon2id login, login limiting, logout | Verified (unit/API tests) |
 | Default Movies, TV and Anime libraries, custom libraries, per-user order and hiding, sidebar and Settings | Verified (API and end-to-end tests) |
 | Edit a library: rename, several folders, scan | Verified (API tests; adding a folder end to end) |
-| Drag or arrows to reorder libraries | Verified in Chromium; not on a touch screen |
+| Drag (or arrow keys on the handle) to reorder libraries | Verified in Chromium; not on a touch screen |
 | Scheduled scanning (hourly by default) | Scan and setting verified; the timer itself is not tested |
 | Library types (movies, TV, anime, other); no type-specific settings work yet | Verified (API tests) |
 | Choose library folders by browsing the server, or paste a path | Verified (API and end-to-end tests) |

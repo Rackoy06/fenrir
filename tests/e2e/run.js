@@ -93,7 +93,7 @@ async function browser_(browser) {
   await page.getByText("Added 5 files").waitFor();
   ok("web: a library with a folder joins the sidebar", (await nav.allTextContents()).join() === "Home,TV,Settings");
   const first = (name) => page.waitForFunction((n) => document.querySelector(".libraries strong").textContent === n, name);
-  await page.getByRole("button", { name: "Move TV up" }).click();
+  await page.getByRole("button", { name: "Reorder TV" }).press("ArrowUp");
   await first("TV");
   ok("web: libraries can be reordered", true);
   const rows = page.locator(".libraries > li");
