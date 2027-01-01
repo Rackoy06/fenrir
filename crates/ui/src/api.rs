@@ -72,9 +72,14 @@ impl Api {
         self.json(Method::POST, "/api/login", Some(body)).await
     }
 
-    pub async fn items(&self, library: Option<i64>) -> Result<Page<Item>, String> {
+    pub async fn items(
+        &self,
+        library: Option<i64>,
+        sort: &str,
+        unwatched: bool,
+    ) -> Result<Page<Item>, String> {
         let filter = library.map_or(String::new(), |id| format!("&library_id={id}"));
-        let path = format!("/api/items?limit=500{filter}");
+        let path = format!("/api/items?limit=500&sort={sort}&unwatched={unwatched}{filter}");
         self.json(Method::GET, &path, None::<&()>).await
     }
 

@@ -423,3 +423,36 @@ async fn default_libraries_can_be_filled_reordered_and_cleared() {
     assert_eq!(cleared[1]["folder"], Value::Null);
     assert!(s.media.path().join("Show/e1.mkv").exists());
 }
+
+#[tokio::test]
+async fn items_can_be_sorted_and_limited_to_unwatched() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("b.mkv", b"first added");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    s.write("a.mkv", b"added afterwards");
+    s.scan(&token, library).await;
+
+    let titles = |query: &'static str| {
+        let (s, token) = (&s, &token);
+        async move {
+            let uri = format!("/api/items?{query}");
+            let (_, page) = s.call("GET", &uri, token, Value::Null).await;
+            let items = page["items"].as_array().unwrap().iter();
+            items
+                .map(|i| i["title"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        }
+    };
+    assert_eq!(titles("sort=title").await, ["a", "b"]);
+    assert_eq!(titles("sort=title_desc").await, ["b", "a"]);
+    assert_eq!(titles("sort=added").await, ["b", "a"]);
+    assert_eq!(titles("sort=added_desc").await, ["a", "b"]);
+
+    let first = s.items(&token).await[0]["id"].as_i64().unwrap();
+    let url = format!("/api/items/{first}/progress");
+    let watched = json!({"position_ms": 0, "watched": true});
+    s.call("PUT", &url, &token, watched).await;
+    assert_eq!(titles("unwatched=true").await, ["b"]);
+}

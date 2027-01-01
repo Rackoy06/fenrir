@@ -28,3 +28,18 @@ pub fn save(_session: Option<&Session>) {
         };
     }
 }
+
+/// Small per-browser choices, such as sort order.
+pub fn load_choice(_name: &str) -> Option<String> {
+    #[cfg(target_arch = "wasm32")]
+    return storage()?.get_item(&format!("fenrir.{_name}")).ok()?;
+    #[cfg(not(target_arch = "wasm32"))]
+    None
+}
+
+pub fn save_choice(_name: &str, _value: &str) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(storage) = storage() {
+        let _ = storage.set_item(&format!("fenrir.{_name}"), _value);
+    }
+}

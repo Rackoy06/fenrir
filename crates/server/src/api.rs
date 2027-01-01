@@ -590,6 +590,11 @@ struct ItemQuery {
     #[serde(default)]
     offset: i64,
     limit: Option<i64>,
+    /// `title` (default), `title_desc`, `added` or `added_desc`.
+    #[serde(default)]
+    sort: String,
+    #[serde(default)]
+    unwatched: bool,
 }
 
 async fn items(
@@ -598,7 +603,22 @@ async fn items(
     Query(query): Query<ItemQuery>,
 ) -> Reply<Json<Page<Item>>> {
     let db = app.db();
-    let from = format!("{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)");
+    let unwatched = if query.unwatched {
+        " AND COALESCE(w.watched, 0) = 0"
+    } else {
+        ""
+    };
+    let from = format!("{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2){unwatched}");
+    // Fixed strings only: the request never reaches the SQL. Ids grow as files
+    // are discovered, so they are the order items were added.
+    let order = match query.sort.as_str() {
+        "title_desc" => {
+            "COALESCE(i.series, i.title) COLLATE NOCASE DESC, i.title COLLATE NOCASE DESC, i.id"
+        }
+        "added" => "i.id",
+        "added_desc" => "i.id DESC",
+        _ => "COALESCE(i.series, i.title) COLLATE NOCASE, i.title COLLATE NOCASE, i.id",
+    };
     let total = db.query_row(
         &format!("SELECT COUNT(DISTINCT i.id) {from}"),
         params![user.id, query.library_id],
@@ -606,7 +626,7 @@ async fn items(
     )?;
     let sql = format!(
         "SELECT i.id, i.library_id, i.title, i.series, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0)
-         {from} GROUP BY i.id ORDER BY i.series, i.title, i.id LIMIT ?3 OFFSET ?4"
+         {from} GROUP BY i.id ORDER BY {order} LIMIT ?3 OFFSET ?4"
     );
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let items = db

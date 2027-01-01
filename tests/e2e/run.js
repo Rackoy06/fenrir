@@ -82,6 +82,13 @@ async function browser_(browser) {
   await nav.filter({ hasText: "TV" }).click();
   await browseAndPlay(page, "web");
 
+  const titles = () => page.locator(".tile strong").allTextContents();
+  await page.getByLabel("Sort by").selectOption("title_desc");
+  await page.waitForFunction(() => document.querySelector(".tile strong")?.textContent === "Colour Bars");
+  ok("web: sort order changes", (await titles())[0] === "Colour Bars");
+  await page.getByLabel("Sort by").selectOption("title");
+  await page.waitForFunction(() => document.querySelector(".tile strong")?.textContent.startsWith("Aurora"));
+
   await page.reload();
   await tilesReady(page);
   ok("web: stays signed in after reload", true);

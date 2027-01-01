@@ -10,7 +10,7 @@ header { display: flex; justify-content: space-between; align-items: center; gap
 .wordmark { display: block; width: 100%; }
 header .wordmark { width: auto; height: 1.6rem; }
 .signin form, .signin label { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .8rem; }
-input, button { font: inherit; color: inherit; background: var(--card); border: 1px solid #8886; border-radius: .5rem; padding: .6rem .8rem; }
+input, button, select { font: inherit; color: inherit; background: var(--card); border: 1px solid #8886; border-radius: .5rem; padding: .6rem .8rem; }
 button { cursor: pointer; }
 :focus-visible { outline: .22rem solid var(--accent); outline-offset: .15rem; }
 .shell { display: grid; grid-template-columns: 11rem minmax(0, 1fr); gap: 1.5rem; }
@@ -20,6 +20,7 @@ nav button[aria-current="page"] { background: var(--card); border-color: var(--a
 .settings-link { margin-top: 1rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin-bottom: .5rem; }
 .row .grow { flex: 1 1 14rem; }
+.toolbar h2 { flex: 1; margin: .3rem 0; }
 .libraries { list-style: none; padding: 0; max-width: 48rem; }
 .libraries li { border-bottom: 1px solid #8884; padding: .5rem 0; }
 .libraries strong { flex: 1; }

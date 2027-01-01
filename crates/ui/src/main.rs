@@ -16,6 +16,13 @@ use std::rc::Rc;
 /// Focusable tiles in display order, keyed by position.
 type Tiles = Signal<BTreeMap<usize, Rc<MountedData>>>;
 
+const SORTS: [(&str, &str); 4] = [
+    ("title", "Title A to Z"),
+    ("title_desc", "Title Z to A"),
+    ("added_desc", "Newest added"),
+    ("added", "Oldest added"),
+];
+
 /// What the main area shows. Kept above the player so that Back returns here.
 #[derive(Clone, Copy, PartialEq)]
 enum View {
@@ -132,16 +139,19 @@ fn Home(
     view: Signal<View>,
 ) -> Element {
     let api_signal = use_signal(|| api);
+    let mut sort = use_signal(|| session::load_choice("sort").unwrap_or_else(|| "title".into()));
+    let mut unwatched = use_signal(|| session::load_choice("unwatched").as_deref() == Some("true"));
     let mut libraries = use_resource(move || async move { api_signal().libraries().await });
     // The view travels with its items, so one library's are never shown as another's.
     let mut items = use_resource(move || {
-        let shown = view();
+        let shown = (view(), sort(), unwatched());
         async move {
-            let library = match shown {
+            let library = match shown.0 {
                 View::Library(id) => Some(id),
                 _ => None,
             };
-            (shown, api_signal().items(library).await)
+            let found = api_signal().items(library, &shown.1, shown.2).await;
+            (shown, found)
         }
     });
     let mut series = use_resource(move || async move { api_signal().series().await });
@@ -216,10 +226,36 @@ fn Home(
                             },
                         }
                     } else {
-                        h2 {
-                            match &chosen {
-                                Some(library) => library.name.clone(),
-                                None => "Home".to_string(),
+                        div { class: "row toolbar",
+                            h2 {
+                                match &chosen {
+                                    Some(library) => library.name.clone(),
+                                    None => "Home".to_string(),
+                                }
+                            }
+                            select {
+                                "aria-label": "Sort by",
+                                onchange: move |e| {
+                                    session::save_choice("sort", &e.value());
+                                    // No tile takes focus away from this control.
+                                    last_focus.set(usize::MAX);
+                                    sort.set(e.value());
+                                },
+                                for (value, label) in SORTS {
+                                    option { value, selected: sort() == value, "{label}" }
+                                }
+                            }
+                            label {
+                                input {
+                                    r#type: "checkbox",
+                                    checked: unwatched(),
+                                    onchange: move |e| {
+                                        session::save_choice("unwatched", &e.checked().to_string());
+                                        last_focus.set(usize::MAX);
+                                        unwatched.set(e.checked());
+                                    },
+                                }
+                                " Unwatched only"
                             }
                         }
                         if let Some(Ok(list)) = &*series.read() {
@@ -230,13 +266,15 @@ fn Home(
                             }
                         }
                         match &*items.read() {
-                            Some((shown, Ok(page))) if *shown == current => {
+                            Some((shown, Ok(page))) if *shown == (current, sort(), unwatched()) => {
                                 let list: Vec<Item> = page.items.iter().filter(|i| in_view(i.library_id)).cloned().collect();
                                 let no_folder = is_admin && chosen.as_ref().is_some_and(|l| l.folder.is_none());
                                 rsx! {
                                     if no_folder {
                                         p { "No folder yet." }
                                         button { onclick: move |_| open(View::Settings), "Choose one in Settings" }
+                                    } else if list.is_empty() && unwatched() {
+                                        p { "Nothing unwatched here." }
                                     } else if list.is_empty() {
                                         p { "No media yet." }
                                     } else {
@@ -244,7 +282,7 @@ fn Home(
                                     }
                                 }
                             }
-                            Some((shown, Err(e))) if *shown == current => rsx! { p { class: "error", "{e}" } },
+                            Some((shown, Err(e))) if shown.0 == current => rsx! { p { class: "error", "{e}" } },
                             _ => rsx! { p { "Loading…" } },
                         }
                     }
