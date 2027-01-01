@@ -12,7 +12,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tower::ServiceExt;
 use tower_http::services::{ServeDir, ServeFile};
 use tower_http::set_header::SetResponseHeaderLayer;
@@ -164,6 +164,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/users", post(create_user))
         .route("/api/libraries", get(libraries).post(add_library))
+        .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/libraries/layout", put(set_layout))
         .route(
             "/api/libraries/{id}",
@@ -678,6 +679,73 @@ async fn run_scan(app: &App, id: i64) -> Reply<ScanReport> {
         "library directory is not readable; nothing changed",
     ))?;
     Ok(scan::apply(&mut app.db(), id, plan)?)
+}
+
+const DEFAULT_SCAN_MINUTES: i64 = 60;
+
+fn settings(db: &Connection) -> rusqlite::Result<ServerSettings> {
+    let stored = db
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'scan_minutes'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(ServerSettings {
+        scan_minutes: stored.unwrap_or(DEFAULT_SCAN_MINUTES),
+    })
+}
+
+async fn get_settings(State(app): State<Shared>, _: Admin) -> Reply<Json<ServerSettings>> {
+    Ok(Json(settings(&app.db())?))
+}
+
+async fn put_settings(
+    State(app): State<Shared>,
+    _: Admin,
+    Json(body): Json<ServerSettings>,
+) -> Reply<StatusCode> {
+    // A week at most; anything shorter than five minutes would never let disks rest.
+    if body.scan_minutes != 0 && !(5..=10_080).contains(&body.scan_minutes) {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "choose 0 (off) or 5 to 10080 minutes",
+        ));
+    }
+    app.db().execute(
+        "INSERT INTO settings (key, value) VALUES ('scan_minutes', ?1)
+         ON CONFLICT DO UPDATE SET value = excluded.value",
+        [body.scan_minutes],
+    )?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Scans every library that has a folder. One failing does not stop the rest.
+pub async fn scan_all(app: &App) {
+    let ids: rusqlite::Result<Vec<i64>> = app
+        .db()
+        .prepare("SELECT DISTINCT library_id FROM folders ORDER BY library_id")
+        .and_then(|mut s| s.query_map([], |r| r.get(0))?.collect());
+    for id in ids.unwrap_or_default() {
+        if let Err(Failure(_, why)) = run_scan(app, id).await {
+            eprintln!("automatic scan of library {id}: {why}");
+        }
+    }
+}
+
+/// Runs for the life of the server. The setting is re-read every minute, and
+/// the first scan comes a minute after start.
+pub async fn scan_on_schedule(app: Shared) {
+    let mut last: Option<Instant> = None;
+    loop {
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        let minutes = settings(&app.db()).map_or(0, |s| s.scan_minutes);
+        let due = last.is_none_or(|at| at.elapsed().as_secs() >= minutes as u64 * 60);
+        if minutes > 0 && due {
+            last = Some(Instant::now());
+            scan_all(&app).await;
+        }
+    }
 }
 
 /// One row per item, preferring an edition whose file is present.

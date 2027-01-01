@@ -29,6 +29,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if app.needs_setup() {
         println!("No account yet: the first one created becomes the administrator.");
     }
+    tokio::spawn(api::scan_on_schedule(app.clone()));
     axum::serve(listener, api::router(app, web))
         .with_graceful_shutdown(shutdown())
         .await?;

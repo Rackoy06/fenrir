@@ -9,6 +9,7 @@ use std::path::Path;
 use tower::ServiceExt;
 
 struct Server {
+    app: api::Shared,
     router: Router,
     _data: tempfile::TempDir,
     media: tempfile::TempDir,
@@ -18,7 +19,8 @@ fn server() -> Server {
     let data = tempfile::tempdir().unwrap();
     let app = api::App::new(db::open(&data.path().join("t.db")).unwrap());
     Server {
-        router: api::router(app, None),
+        router: api::router(app.clone(), None),
+        app,
         _data: data,
         media: tempfile::tempdir().unwrap(),
     }
@@ -503,4 +505,21 @@ async fn a_library_can_span_folders_and_be_renamed() {
     let (status, _) = s.call("DELETE", &url, &token, Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert!(s.items(&token).await.is_empty());
+}
+
+#[tokio::test]
+async fn automatic_scanning_finds_new_files_and_can_be_configured() {
+    let s = server();
+    let token = s.admin().await;
+    s.library(&token, s.media.path()).await;
+    s.write("new.mkv", b"arrived later");
+    crate::api::scan_all(&s.app).await;
+    assert_eq!(s.items(&token).await.len(), 1);
+
+    let get = || s.call("GET", "/api/settings", &token, Value::Null);
+    assert_eq!(get().await.1["scan_minutes"], 60);
+    let put = |n: i64| s.call("PUT", "/api/settings", &token, json!({"scan_minutes": n}));
+    assert_eq!(put(1).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(put(0).await.0, StatusCode::NO_CONTENT);
+    assert_eq!(get().await.1["scan_minutes"], 0);
 }

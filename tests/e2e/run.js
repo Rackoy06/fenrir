@@ -83,6 +83,9 @@ async function browser_(browser) {
   await rows.nth(2).locator(".handle").dragTo(rows.nth(0));
   await page.waitForFunction(() => document.querySelector("nav").children[1].textContent === "Anime");
   ok("web: libraries can be dragged into order", (await nav.allTextContents()).join() === "Home,Anime,TV,Movies,Settings");
+  await page.getByLabel("Automatic scanning").selectOption("360");
+  await page.getByText("Saved").waitFor();
+  ok("web: scan schedule saves", true);
   await page.screenshot({ path: `${shots}/web-settings.png` });
   await nav.filter({ hasText: "TV" }).click();
   await browseAndPlay(page, "web");

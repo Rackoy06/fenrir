@@ -7,7 +7,7 @@
 - No transcoding, remux, probing, subtitles or audio track selection. Playback
   is whatever the WebView's `<video>` can decode; many MKV/HEVC/ASS files fail.
 - Native playback engines (libmpv, Media3, AVPlayer) not started.
-- No metadata, artwork, scheduled or filesystem-triggered scans.
+- No metadata, artwork or filesystem-triggered scans.
 - UI shows only the first 500 items; no virtualised grid.
 - Browsers keep the session token in local storage (30 days), so script injected
   into the page could read it. The desktop client does not remember sign-in.

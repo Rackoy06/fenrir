@@ -52,6 +52,9 @@ pub fn Settings(
 
     rsx! {
         h2 { "Settings" }
+        if is_admin {
+            ScanSchedule { api: api(), notice }
+        }
         h3 { "Libraries" }
         p { role: "status", "{notice}" }
         ul { class: "libraries",
@@ -290,6 +293,42 @@ fn Confirm(label: String, on_confirm: EventHandler<()>) -> Element {
                 armed.toggle();
             },
             if armed() { "Press again to confirm" } else { "{label}" }
+        }
+    }
+}
+
+const SCHEDULES: [(i64, &str); 5] = [
+    (0, "Off"),
+    (15, "Every 15 minutes"),
+    (60, "Every hour"),
+    (360, "Every 6 hours"),
+    (1440, "Once a day"),
+];
+
+#[component]
+fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
+    let api = use_signal(|| api);
+    let current = use_resource(move || async move { api().settings().await });
+    // Drawn only once the stored value is known, so it is never misreported.
+    let Some(Ok(settings)) = current() else {
+        return rsx! {};
+    };
+    rsx! {
+        label { class: "row",
+            "Scan for new files automatically"
+            select {
+                "aria-label": "Automatic scanning",
+                onchange: move |e| async move {
+                    let Ok(scan_minutes) = e.value().parse() else { return };
+                    match api().save_settings(ServerSettings { scan_minutes }).await {
+                        Ok(()) => notice.set("Saved".into()),
+                        Err(e) => notice.set(e),
+                    }
+                },
+                for (minutes, label) in SCHEDULES {
+                    option { value: "{minutes}", selected: settings.scan_minutes == minutes, "{label}" }
+                }
+            }
         }
     }
 }

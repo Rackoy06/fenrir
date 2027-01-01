@@ -49,6 +49,12 @@ pub struct Folder {
     pub path: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ServerSettings {
+    /// How often every library is scanned. 0 turns it off.
+    pub scan_minutes: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Rename {
     pub name: String,

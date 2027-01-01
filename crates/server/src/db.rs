@@ -115,6 +115,9 @@ ALTER TABLE files_new RENAME TO files;
 CREATE INDEX files_edition ON files (edition_id);
 CREATE INDEX files_library ON files (library_id);
 "#,
+    r#"
+CREATE TABLE settings (key TEXT PRIMARY KEY, value INTEGER NOT NULL);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

@@ -108,6 +108,15 @@ impl Api {
         self.send(method, &path, body).await.map(drop)
     }
 
+    pub async fn settings(&self) -> Result<ServerSettings, String> {
+        self.json(Method::GET, "/api/settings", None::<&()>).await
+    }
+
+    pub async fn save_settings(&self, settings: ServerSettings) -> Result<(), String> {
+        let path = "/api/settings".into();
+        self.change(Method::PUT, path, Some(&settings)).await
+    }
+
     pub async fn rename_library(&self, id: i64, name: String) -> Result<(), String> {
         let path = format!("/api/libraries/{id}");
         self.change(Method::PUT, path, Some(&Rename { name })).await
