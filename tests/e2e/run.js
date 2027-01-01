@@ -338,6 +338,23 @@ async function browser_(browser) {
   await page.getByRole("heading", { name: "Continue watching" }).waitFor();
   ok("home: the logo goes there, and what was started is offered again", true);
 
+  // The menu stays on screen, and takes something off the strip.
+  const strip = page.locator(".shelf", { has: page.getByRole("heading", { name: "Continue watching" }) });
+  const started = await strip.locator(".cell").count();
+  const leftmost = strip.locator(".cell").first();
+  await leftmost.hover();
+  await leftmost.getByRole("button", { name: /^Options for/ }).click();
+  await page.waitForFunction(() => document.querySelector(".entries")?.style.top);
+  const [menu, view] = [await page.locator(".entries").boundingBox(), page.viewportSize()];
+  ok("menus: wholly on screen", menu.x >= 0 && menu.y >= 0 && menu.x + menu.width <= view.width && menu.y + menu.height <= view.height);
+  await page.screenshot({ path: `${shots}/web-menu-continue.png` });
+  await page.getByRole("menuitem", { name: "Remove from Continue" }).click();
+  await page.waitForFunction((before) => {
+    const shelf = [...document.querySelectorAll(".shelf")].find((s) => s.querySelector("h3")?.textContent === "Continue watching");
+    return (shelf?.querySelectorAll(".cell").length ?? 0) < before;
+  }, started);
+  ok("home: something given up on can be taken off Continue watching", true);
+
   await page.reload();
   await tilesReady(page);
   ok("web: stays signed in after reload", true);

@@ -62,6 +62,23 @@ impl Nav {
     }
 }
 
+/// Puts the open menu beside its button, above everything and on the screen.
+/// Posters and strips would otherwise cut it off.
+const PLACE_MENU: &str = r#"
+const button = document.querySelector('.dots[aria-expanded="true"]');
+const menu = document.querySelector('.entries');
+if (button && menu) {
+    document.querySelector('.backdrop')?.showPopover?.();
+    menu.showPopover?.();
+    const at = button.getBoundingClientRect(), gap = 8;
+    const left = Math.min(at.right - menu.offsetWidth, innerWidth - menu.offsetWidth - gap);
+    let top = at.bottom + 4;
+    if (top + menu.offsetHeight > innerHeight - gap) top = at.top - menu.offsetHeight - 4;
+    menu.style.left = `${Math.max(gap, left)}px`;
+    menu.style.top = `${Math.max(gap, top)}px`;
+}
+"#;
+
 /// A "⋮" button and what is under it.
 #[component]
 pub fn Menu(
@@ -89,8 +106,19 @@ pub fn Menu(
                 Svg { icon: Icon::More }
             }
             if open() {
-                div { class: "backdrop", onclick: move |_| open.set(false) }
-                div { class: "entries", role: "menu",
+                div {
+                    class: "backdrop",
+                    "popover": "manual",
+                    onclick: move |_| open.set(false),
+                    onwheel: move |_| open.set(false),
+                }
+                div {
+                    class: "entries",
+                    role: "menu",
+                    "popover": "manual",
+                    onmounted: move |_| {
+                        document::eval(PLACE_MENU);
+                    },
                     for (action, text) in entries.clone() {
                         button {
                             key: "{text}",
@@ -259,6 +287,17 @@ pub fn Info(
                             },
                             Svg { icon: Icon::Check }
                             if watched { "Mark unwatched" } else { "Mark watched" }
+                        }
+                    }
+                    // Started and given up on: this takes it off Continue watching.
+                    if !watched && item().is_some_and(|i| i.position_ms > 0) {
+                        button {
+                            onclick: move |_| async move {
+                                let Some(id) = target().item else { return };
+                                let progress = Progress { position_ms: 0, watched: false };
+                                done(api().save_progress(id, &progress).await);
+                            },
+                            "Mark unwatched"
                         }
                     }
                     if is_admin {

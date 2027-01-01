@@ -18,6 +18,8 @@ pub struct Section {
     pub items: Vec<Item>,
 }
 
+pub const CONTINUING: &str = "Continue watching";
+
 #[component]
 pub fn Shelves(
     api: Api,
@@ -95,6 +97,7 @@ pub fn Shelves(
                     div { id: "shelf-{number}", class: if strips { "strip" } else { "grid" },
                         for (at, item) in section.items.into_iter().enumerate() {
                             Tile {
+                                continuing: section.title.as_deref() == Some(CONTINUING),
                                 key: "{item.library_id}-{item.id}",
                                 api: api.clone(),
                                 item,
@@ -124,6 +127,8 @@ fn Tile(
     api: Api,
     item: Item,
     index: usize,
+    /// On the Continue watching strip, where it can be taken off.
+    continuing: bool,
     tiles: Tiles,
     is_admin: bool,
     nav: Nav,
@@ -157,6 +162,11 @@ fn Tile(
     };
 
     let mut entries = Vec::new();
+    if continuing {
+        entries.push((Action::Unwatched, "Remove from Continue watching"));
+    } else if !is_show && !shown.watched && shown.position_ms > 0 {
+        entries.push((Action::Unwatched, "Mark unwatched"));
+    }
     if !is_show {
         entries.push(if shown.watched {
             (Action::Unwatched, "Mark unwatched")
@@ -179,7 +189,7 @@ fn Tile(
     let has_menu = !entries.is_empty();
 
     rsx! {
-        div { class: "cell",
+        div { class: if continuing { "cell continuing" } else { "cell" },
             button {
                 class: "tile",
                 onmounted: move |event| async move {

@@ -170,7 +170,7 @@ async fn listing(
         }),
         _ => {
             let mut sections = vec![Section {
-                title: Some("Continue watching".into()),
+                title: Some(grid::CONTINUING.into()),
                 items: api.continue_watching().await?,
             }];
             for library in libraries.into_iter().filter(|l| l.ready && !l.hidden) {
