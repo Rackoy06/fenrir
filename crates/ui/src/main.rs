@@ -2,12 +2,13 @@
 //! WebView's `<video>`; native engines are not implemented yet (ADR 0001).
 
 mod api;
+mod brand;
 mod session;
 
 use api::Api;
 use dioxus::prelude::*;
 use fenrir_client::focus::{self, Direction, Rect};
-use fenrir_domain::{PRODUCT_NAME, api::*};
+use fenrir_domain::api::*;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -96,7 +97,7 @@ fn SignIn(session: Signal<Option<(Api, Session)>>) -> Element {
 
     rsx! {
         main { class: "signin",
-            h1 { "{PRODUCT_NAME}" }
+            h1 { brand::Wordmark { band: true } }
             p { if needs_setup { "Create the administrator account." } else { "Sign in to your server." } }
             form { onsubmit: submit,
                 if cfg!(not(target_arch = "wasm32")) {
@@ -191,7 +192,7 @@ fn Home(
     rsx! {
         main { class: "home", onkeydown,
             header {
-                h1 { "{PRODUCT_NAME}" }
+                h1 { brand::Wordmark {} }
                 button {
                     onclick: move |_| async move {
                         // Signing out locally must work even if the server is unreachable.

@@ -7,6 +7,8 @@ main {
 }
 header { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
 .signin { max-width: 24rem; margin: 8vh auto; }
+.wordmark { display: block; width: 100%; }
+header .wordmark { width: auto; height: 1.6rem; }
 .signin form, .signin label { display: flex; flex-direction: column; gap: .4rem; margin-bottom: .8rem; }
 input, button { font: inherit; color: inherit; background: var(--card); border: 1px solid #8886; border-radius: .5rem; padding: .6rem .8rem; }
 button { cursor: pointer; }
