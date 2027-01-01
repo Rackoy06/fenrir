@@ -36,6 +36,8 @@ pub struct Library {
     pub kind: String,
     /// What it holds: `movies`, `tv`, `anime` or `other`. Decides its settings.
     pub media: String,
+    /// Whether a folder has been chosen. Until then it is left out of the sidebar.
+    pub ready: bool,
     /// Only sent to administrators. Empty until a folder is chosen.
     pub folders: Vec<LibraryFolder>,
     /// This user's choice to leave it out of the sidebar and Home.

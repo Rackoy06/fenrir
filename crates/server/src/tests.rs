@@ -395,6 +395,7 @@ async fn default_libraries_can_be_filled_reordered_and_cleared() {
     let (_, first) = list().await;
     assert_eq!(names(&first), ["Movies", "TV", "Anime"]);
     assert_eq!(first[0]["folders"], json!([]));
+    assert_eq!(first[1]["ready"], false);
     let tv = first[1]["id"].as_i64().unwrap();
 
     s.write("Show/e1.mkv", b"episode one");
@@ -402,6 +403,7 @@ async fn default_libraries_can_be_filled_reordered_and_cleared() {
     let body = json!({"path": s.media.path()});
     let (status, _) = s.call("POST", &folder, &token, body).await;
     assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(list().await.1[1]["ready"], true);
     assert_eq!(s.scan(&token, tv).await["added"], 1);
 
     let layout: Vec<Value> = [2, 1, 0]

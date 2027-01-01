@@ -203,7 +203,7 @@ fn Home(
             div { class: "shell",
                 nav { "aria-label": "Libraries",
                     button { "aria-current": page_of(View::All), onclick: move |_| open(View::All), "Home" }
-                    for library in all.iter().filter(|l| !l.hidden).cloned() {
+                    for library in all.iter().filter(|l| l.ready && !l.hidden).cloned() {
                         button {
                             key: "{library.id}",
                             "aria-current": page_of(View::Library(library.id)),
@@ -268,11 +268,11 @@ fn Home(
                         match &*items.read() {
                             Some((shown, Ok(page))) if *shown == (current, sort(), unwatched()) => {
                                 let list: Vec<Item> = page.items.iter().filter(|i| in_view(i.library_id)).cloned().collect();
-                                let no_folder = is_admin && chosen.as_ref().is_some_and(|l| l.folders.is_empty());
+                                let no_folder = is_admin && !all.is_empty() && !all.iter().any(|l| l.ready);
                                 rsx! {
                                     if no_folder {
-                                        p { "No folder yet." }
-                                        button { onclick: move |_| open(View::Settings), "Choose one in Settings" }
+                                        p { "Choose a folder for a library to get started." }
+                                        button { onclick: move |_| open(View::Settings), "Open Settings" }
                                     } else if list.is_empty() && unwatched() {
                                         p { "Nothing unwatched here." }
                                     } else if list.is_empty() {

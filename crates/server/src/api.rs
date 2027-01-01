@@ -390,7 +390,8 @@ async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Libr
     let db = app.db();
     let mut rows: Vec<Library> = db
         .prepare(
-            "SELECT l.id, l.name, l.kind, COALESCE(p.hidden, 0), l.media
+            "SELECT l.id, l.name, l.kind, COALESCE(p.hidden, 0), l.media,
+                 EXISTS (SELECT 1 FROM folders WHERE library_id = l.id)
              FROM libraries l
              LEFT JOIN library_prefs p ON p.library_id = l.id AND p.user_id = ?1
              WHERE ?2 OR l.id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1)
@@ -406,6 +407,7 @@ async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Libr
                 folders: Vec::new(),
                 hidden: r.get(3)?,
                 media: r.get(4)?,
+                ready: r.get(5)?,
             })
         })?
         .collect::<Result<_, _>>()?;
@@ -503,6 +505,7 @@ async fn add_library(
         name,
         kind: "custom".into(),
         media,
+        ready: true,
         folders,
         hidden: false,
     }))
