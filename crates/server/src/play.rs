@@ -276,6 +276,9 @@ pub async fn start(
     if let Some((encoder, _)) = picture {
         command.args(encoder.input_args());
     }
+    // Well ahead of the viewer, but not the whole film at once: that would take
+    // the disk away from the playing itself.
+    command.args(["-readrate", "10", "-readrate_initial_burst", "60"]);
     command.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0), "-i"]);
     command.arg(input);
     command.args(["-map", "0:V:0?", "-map"]);

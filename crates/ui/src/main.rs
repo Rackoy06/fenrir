@@ -1002,8 +1002,9 @@ fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
                                 }
                             }
                         }
-                        if converted {
-                            p { class: "hint", "Preparing this as you watch, so the time bar grows as you go." }
+                        p { class: "hint",
+                            "{found.how}"
+                            if converted { " The time bar grows as you go." }
                         }
                         p { class: "error", role: "alert", "{error}" }
                     }

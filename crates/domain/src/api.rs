@@ -372,6 +372,9 @@ pub struct TrackChoice {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayInfo {
+    /// In words, what the server is doing to the file, shown under the player.
+    #[serde(default)]
+    pub how: String,
     /// Path relative to the server root.
     pub url: String,
     /// An HLS playlist made for this viewer, to be closed afterwards.

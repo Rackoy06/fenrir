@@ -1388,6 +1388,9 @@ async fn media_path(app: &App, session: &str, item_id: i64) -> Reply<PathBuf> {
 const REWIND_MS: i64 = 10_000;
 const MAX_CONVERSIONS: usize = 3;
 
+/// Read in large pieces: a disk or share is slow when asked a little at a time.
+const CHUNK: usize = 1024 * 1024;
+
 /// A place among the conversions, held until this one has started or failed.
 struct Starting<'a> {
     app: &'a App,
@@ -1502,6 +1505,7 @@ async fn start_playing(
     };
     app.allow_fonts(&ticket, &fonts);
     let listing = PlayInfo {
+        how: "Playing the file as it is.".into(),
         url: ticket.clone(),
         converted: None,
         offset_ms: 0,
@@ -1582,7 +1586,12 @@ async fn start_playing(
         "the server could not convert this file",
     ))?;
     app.conversions().insert(token.clone(), conversion);
+    let how = match &encoder {
+        Some(e) => format!("Converting the picture and sound using {}.", e.name()),
+        None => "Converting the sound only; the picture is untouched.".into(),
+    };
     Ok(Json(PlayInfo {
+        how,
         url: format!("/api/hls/{token}/index.m3u8"),
         converted: Some(token),
         offset_ms,
@@ -1625,6 +1634,7 @@ async fn hls(
         require_item(&db, &user, item_id)?;
     }
     let mut response = ServeFile::new(dir.join(file))
+        .with_buf_chunk_size(CHUNK)
         .oneshot(request)
         .await
         .expect("infallible")
@@ -1647,6 +1657,7 @@ async fn stream(
 ) -> Reply<Response> {
     let (path, _) = app.ticketed(&token).await?;
     let mut response = ServeFile::new(path)
+        .with_buf_chunk_size(CHUNK)
         .oneshot(request)
         .await
         .expect("infallible")
