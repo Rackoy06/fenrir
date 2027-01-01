@@ -63,6 +63,7 @@ nav button, button.sign-out { justify-content: flex-start; gap: .7rem; backgroun
 nav button:hover, button.sign-out:hover { background: var(--surface); color: var(--fg); }
 nav button[aria-current="page"] { background: var(--raised); color: var(--fg); font-weight: 600; }
 .settings-link { margin-top: auto; }
+.sidebar .search { flex: none; width: 100%; background: var(--surface); }
 .home > section { position: relative; isolation: isolate; min-width: 0; padding: max(1.4rem, env(safe-area-inset-top)) max(2rem, env(safe-area-inset-right)) max(2rem, env(safe-area-inset-bottom)) 2rem; }
 .row { display: flex; flex-wrap: wrap; gap: .55rem; align-items: center; }
 .row .grow { flex: 1 1 12rem; }
@@ -89,6 +90,7 @@ nav button[aria-current="page"] { background: var(--raised); color: var(--fg); f
 .strip .cell { flex: 0 0 10.5rem; scroll-snap-align: start; }
 .shelf .grid { margin-top: 0; }
 .cell { position: relative; min-width: 0; }
+.grid .cell { content-visibility: auto; contain-intrinsic-size: auto 10rem auto 18rem; }
 button.tile, button.card { display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: .5rem; width: 100%; min-height: 0; padding: 0; background: none; text-align: left; }
 button.tile:hover, button.card:hover { filter: none; }
 button.tile:focus-visible, button.card:focus-visible { outline: 0; }
@@ -179,6 +181,7 @@ details[open] > summary { margin-bottom: .4rem; }
   .sidebar { position: static; height: auto; flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; border-right: 0; border-bottom: 1px solid var(--line); padding-right: max(.75rem, env(safe-area-inset-right)); }
   nav { order: 3; flex: 1 0 100%; flex-direction: row; overflow-x: auto; }
   nav button { white-space: nowrap; }
+  .sidebar .search { order: 2; }
   .settings-link { margin-top: 0; }
   .home > section { padding-left: max(1rem, env(safe-area-inset-left)); padding-right: max(1rem, env(safe-area-inset-right)); }
   .grid { grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); }

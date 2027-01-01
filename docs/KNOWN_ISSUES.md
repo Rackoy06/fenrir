@@ -31,7 +31,8 @@
   are as they were when fetched.
 - Posters are served without sign-in (their names are TMDB's public ones).
 - The TMDB key inside a published image can be extracted by anyone who has it.
-- UI shows only the first 500 items; no virtualised grid.
+- Very long libraries are fetched whole, 500 at a time; no virtualised grid.
+- Search looks at film and show names only, not episodes or cast.
 - Browsers keep the session token in local storage (30 days), so script injected
   into the page could read it. The desktop client does not remember sign-in.
 - Home-screen web app has no offline support. Not tested on a real iPhone/iPad.

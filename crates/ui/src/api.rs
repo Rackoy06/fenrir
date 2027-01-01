@@ -72,6 +72,24 @@ impl Api {
         self.json(Method::POST, "/api/login", Some(body)).await
     }
 
+    /// Everything a list holds, however many requests that takes.
+    async fn every_item(&self, query: String) -> Result<Page<Item>, String> {
+        let mut all = Page {
+            items: Vec::new(),
+            total: 0,
+        };
+        loop {
+            let path = format!("/api/items?limit=500&offset={}&{query}", all.items.len());
+            let page: Page<Item> = self.json(Method::GET, &path, None::<&()>).await?;
+            let last = page.items.is_empty();
+            all.total = page.total;
+            all.items.extend(page.items);
+            if last || all.items.len() as i64 >= all.total {
+                return Ok(all);
+            }
+        }
+    }
+
     pub async fn items(
         &self,
         library: Option<i64>,
@@ -84,9 +102,22 @@ impl Api {
             Some(show) => format!("&series={}", encode(show)),
             None => "&group=true".into(),
         };
+        self.every_item(format!("sort={sort}&unwatched={unwatched}{filter}{within}"))
+            .await
+    }
+
+    /// The newest in a library, as many as a strip shows.
+    pub async fn newest(&self, library: i64, count: usize) -> Result<Vec<Item>, String> {
         let path =
-            format!("/api/items?limit=500&sort={sort}&unwatched={unwatched}{filter}{within}");
-        self.json(Method::GET, &path, None::<&()>).await
+            format!("/api/items?limit={count}&sort=added_desc&group=true&library_id={library}");
+        let page: Page<Item> = self.json(Method::GET, &path, None::<&()>).await?;
+        Ok(page.items)
+    }
+
+    /// Films and shows in any library whose name contains `text`.
+    pub async fn search(&self, text: &str) -> Result<Vec<Item>, String> {
+        let query = format!("group=true&search={}", encode(text));
+        Ok(self.every_item(query).await?.items)
     }
 
     /// The episode to play next in a show: one left part-way, else the first
@@ -114,11 +145,8 @@ impl Api {
     }
 
     pub async fn collection(&self, library: i64, name: &str) -> Result<Page<Item>, String> {
-        let path = format!(
-            "/api/items?limit=500&library_id={library}&collection={}",
-            encode(name)
-        );
-        self.json(Method::GET, &path, None::<&()>).await
+        self.every_item(format!("library_id={library}&collection={}", encode(name)))
+            .await
     }
 
     pub async fn similar(&self, target: &Target) -> Result<Vec<Item>, String> {

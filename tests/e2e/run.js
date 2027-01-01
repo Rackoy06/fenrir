@@ -137,6 +137,18 @@ async function metadata(page) {
   await page.getByText("Working…").waitFor({ state: "detached", timeout: 30000 });
   await show.locator("img").waitFor();
   ok("details: a whole library can be updated at once", (await page.locator(".error").count()) === 0);
+
+  const search = page.getByRole("searchbox", { name: "Search" });
+  await search.fill("boreal");
+  await page.getByRole("heading", { name: "Search results" }).waitFor();
+  await page.locator(".tile", { hasText: "Borealis Test" }).waitFor();
+  await page.waitForFunction(() => document.querySelectorAll(".tile").length === 1);
+  ok("search: finds a show by part of its name", (await search.evaluate((e) => e === document.activeElement)));
+  await search.fill("nothing is called this");
+  await page.getByText("Nothing by that name.").waitFor();
+  await search.fill("");
+  await tilesReady(page);
+  ok("search: clearing it goes back", (await page.locator(".tile").count()) === 3);
 }
 
 // A film library: collections and recommendations.

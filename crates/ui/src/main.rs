@@ -135,6 +135,7 @@ async fn listing(
     unwatched: bool,
     show: Show,
     libraries: Vec<Library>,
+    search: String,
 ) -> Result<Listing, String> {
     let one = |items| vec![Section { title: None, items }];
     if let Some((library, name)) = show {
@@ -142,6 +143,9 @@ async fn listing(
             .items(Some(library), &sort, unwatched, Some(&name))
             .await?;
         return Ok(Listing::Posters(by_season(found.items)));
+    }
+    if !search.is_empty() {
+        return Ok(Listing::Posters(one(api.search(&search).await?)));
     }
     match view {
         View::Library(library) => Ok(match tab {
@@ -160,13 +164,9 @@ async fn listing(
                 items: api.continue_watching().await?,
             }];
             for library in libraries.into_iter().filter(|l| l.ready && !l.hidden) {
-                let mut found = api
-                    .items(Some(library.id), "added_desc", false, None)
-                    .await?;
-                found.items.truncate(STRIP);
                 sections.push(Section {
+                    items: api.newest(library.id, STRIP).await?,
                     title: Some(library.name),
-                    items: found.items,
                 });
             }
             sections.retain(|s| !s.items.is_empty());
@@ -283,6 +283,7 @@ fn Home(
     nav: Nav,
 ) -> Element {
     let api_signal = use_signal(|| api);
+    let mut search = use_signal(String::new);
     let mut show = nav.show;
     let mut opened = nav.opened;
     let mut last_focus = nav.last_focus;
@@ -291,7 +292,7 @@ fn Home(
     let mut libraries = use_resource(move || async move { api_signal().libraries().await });
     // The view travels with its items, so one library's are never shown as another's.
     let mut items = use_resource(move || {
-        let shown = (view(), tab(), sort(), unwatched(), show());
+        let shown = (view(), tab(), sort(), unwatched(), show(), search());
         let known = match &*libraries.read() {
             Some(Ok(list)) => Some(list.clone()),
             _ => None,
@@ -300,8 +301,8 @@ fn Home(
             // Home is built from the libraries, so it waits for them.
             let found = match known {
                 Some(list) => {
-                    let (view, tab, sort, unwatched, show) = shown.clone();
-                    listing(api_signal(), view, tab, sort, unwatched, show, list)
+                    let (view, tab, sort, unwatched, show, search) = shown.clone();
+                    listing(api_signal(), view, tab, sort, unwatched, show, list, search)
                         .await
                         .map(Some)
                 }
@@ -352,6 +353,7 @@ fn Home(
     };
     let films = chosen.as_ref().is_some_and(|l| l.media == "movies");
     let mut open = move |next: View| {
+        search.set(String::new());
         show.set(None);
         opened.set(None);
         tab.set(Tab::All);
@@ -360,6 +362,7 @@ fn Home(
     };
     let page_of = |v: View| if current == v { "page" } else { "false" };
     let mut problem = use_signal(|| None::<String>);
+    let searching = !search().is_empty() && show().is_none();
     let changed = move |_| {
         libraries.restart();
         items.restart();
@@ -371,6 +374,25 @@ fn Home(
                 // The name is the way home.
                 h1 {
                     button { class: "logo", "aria-label": "Home", "aria-current": page_of(View::All), onclick: move |_| open(View::All), brand::Wordmark {} }
+                }
+                // Every library at once, from anywhere.
+                input {
+                    class: "search",
+                    r#type: "search",
+                    "aria-label": "Search",
+                    placeholder: "Search",
+                    value: "{search}",
+                    oninput: move |e| {
+                        opened.set(None);
+                        show.set(None);
+                        // Results must not take the cursor out of the box.
+                        last_focus.set(page::NO_TILE);
+                        tab.set(Tab::All);
+                        if view() == View::Settings {
+                            open(View::All);
+                        }
+                        search.set(e.value());
+                    },
                 }
                 nav { "aria-label": "Libraries",
                     for library in all.iter().filter(|l| l.ready && !l.hidden).cloned() {
@@ -455,16 +477,17 @@ fn Home(
                             }
                         } }}
                     }
-                    if show().is_some() || current != View::All {
+                    if show().is_some() || current != View::All || searching {
                         div { class: "row toolbar",
                             h2 {
                                 match (show(), &chosen) {
+                                    _ if searching => "Search results".to_string(),
                                     (Some(_), _) => "Episodes".to_string(),
                                     (None, Some(library)) => library.name.clone(),
                                     (None, None) => String::new(),
                                 }
                             }
-                            if films && show().is_none() {
+                            if films && show().is_none() && !searching {
                                 div { class: "tabs", role: "group", "aria-label": "Show",
                                     button {
                                         "aria-pressed": "{tab() == Tab::All}",
@@ -484,7 +507,7 @@ fn Home(
                                     }
                                 }
                             }
-                            if tab() == Tab::All {
+                            if tab() == Tab::All && !searching {
                                 select {
                                     "aria-label": "Sort by",
                                     onchange: move |e| {
@@ -511,7 +534,7 @@ fn Home(
                                 }
                             }
                             // Everything in this library at once.
-                            if let (true, None, Some(library)) = (is_admin, show(), &chosen) {
+                            if let (true, None, Some(library)) = (is_admin && !searching, show(), &chosen) {
                                 Menu {
                                     key: "{library.id}",
                                     label: "Library options",
@@ -545,7 +568,7 @@ fn Home(
                         h3 { "{name}" }
                     }
                     match &*items.read() {
-                        Some((shown, Ok(Some(found)))) if *shown == (current, tab(), sort(), unwatched(), show()) => {
+                        Some((shown, Ok(Some(found)))) if *shown == (current, tab(), sort(), unwatched(), show(), search()) => {
                             let no_folder = is_admin && !all.is_empty() && !all.iter().any(|l| l.ready);
                             match found.clone() {
                                 _ if no_folder => rsx! {
@@ -585,7 +608,7 @@ fn Home(
                                     }
                                 },
                                 Listing::Posters(sections) if sections.iter().all(|s| s.items.is_empty()) => rsx! {
-                                    p { class: "hint", if unwatched() { "You have watched everything here." } else { "Nothing here yet." } }
+                                    p { class: "hint", if searching { "Nothing by that name." } else if unwatched() { "You have watched everything here." } else { "Nothing here yet." } }
                                 },
                                 Listing::Home(sections) if sections.is_empty() => rsx! { p { class: "hint", "Nothing here yet." } },
                                 Listing::Home(sections) => rsx! {

@@ -943,6 +943,8 @@ struct ItemQuery {
     group: bool,
     /// Only the episodes of this show.
     series: Option<String>,
+    /// Only films and shows whose name contains this.
+    search: Option<String>,
     /// Only the films of this collection, oldest first.
     collection: Option<String>,
 }
@@ -961,11 +963,6 @@ async fn items(
     // Only TV and anime folders are shows; a film's folder is just a folder.
     const SHOW: &str = "(CASE WHEN (SELECT media FROM libraries WHERE id = i.library_id)
         IN ('tv', 'anime') THEN COALESCE(m.show, i.series) END)";
-    let from = format!(
-        "{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)
-         AND (?3 IS NULL OR COALESCE(m.show, i.series) = ?3)
-         AND (?4 IS NULL OR m.collection = ?4){unwatched}"
-    );
     let grouped = query.group && query.series.is_none();
     let key = if grouped {
         format!("COALESCE(i.library_id || '/' || {SHOW}, i.id)")
@@ -976,7 +973,14 @@ async fn items(
     // are discovered, so they are the order items were added.
     const NAME: &str = "COALESCE(CASE WHEN {SHOW} IS NULL THEN m.title
         ELSE COALESCE(s.title, {SHOW}) END, i.title)";
-    let name = format!("{} COLLATE NOCASE", NAME.replace("{SHOW}", SHOW));
+    let named = NAME.replace("{SHOW}", SHOW);
+    let name = format!("{named} COLLATE NOCASE");
+    let from = format!(
+        "{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)
+         AND (?3 IS NULL OR COALESCE(m.show, i.series) = ?3)
+         AND (?4 IS NULL OR m.collection = ?4)
+         AND (?5 IS NULL OR instr(lower({named}), lower(?5)) > 0){unwatched}"
+    );
     // Episodes follow their numbers; any without one come last.
     const EPISODE: &str = "m.season IS NULL, m.season, m.episode, i.title COLLATE NOCASE, i.id";
     let order = match query.sort.as_str() {
@@ -990,7 +994,13 @@ async fn items(
     };
     let total = db.query_row(
         &format!("SELECT COUNT(DISTINCT {key}) {from}"),
-        params![user.id, query.library_id, query.series, query.collection],
+        params![
+            user.id,
+            query.library_id,
+            query.series,
+            query.collection,
+            query.search
+        ],
         |r| r.get(0),
     )?;
     let (title, episodes, unwatched_count, details) = if grouped {
@@ -1016,7 +1026,7 @@ async fn items(
     };
     let sql = format!(
         "SELECT i.id, i.library_id, {title}, {SHOW}, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0), {episodes}, {unwatched_count}, {details}
-         {from} GROUP BY {key} ORDER BY {order} LIMIT ?5 OFFSET ?6"
+         {from} GROUP BY {key} ORDER BY {order} LIMIT ?6 OFFSET ?7"
     );
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let items = db
@@ -1027,6 +1037,7 @@ async fn items(
                 query.library_id,
                 query.series,
                 query.collection,
+                query.search,
                 limit,
                 query.offset.max(0)
             ],

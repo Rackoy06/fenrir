@@ -846,6 +846,12 @@ async fn shows_and_episodes_are_named_and_ordered() {
         .iter()
         .map(|i| i["title"].as_str().unwrap())
         .collect();
+    // Search goes by the name shown, not the folder's or an episode's.
+    for (query, total) in [("the%20sho", 1), ("zebra", 0)] {
+        let url = format!("/api/items?group=true&search={query}");
+        let (_, found) = s.call("GET", &url, &token, Value::Null).await;
+        assert_eq!(found["total"], total, "{query}");
+    }
     // By number, not by name; the unlisted one keeps its file's name.
     assert_eq!(names, ["Zebra", "Aardvark", "Show S01E03"]);
     assert_eq!(inside["items"][2]["episode"], 3);
