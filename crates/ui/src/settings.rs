@@ -208,6 +208,8 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
         match api().add_folder(id, folder).await {
             Ok(()) => {
                 added.set(String::new());
+                // Show the saved folder at once; the scan can take a long time.
+                on_change.call(());
                 scan().await;
             }
             Err(e) => notice.set(format!("Not saved: {e}")),
@@ -230,6 +232,9 @@ fn Editor(api: Api, library: Library, on_change: EventHandler<()>) -> Element {
             button { "aria-label": "Edit {library.name}", "aria-expanded": "{open}", onclick: move |_| open.toggle(),
                 if library.folders.is_empty() { "Add folder" } else { "Edit" }
             }
+        }
+        if library.scanning {
+            p { class: "notice", "Scanning… new items appear when it finishes." }
         }
         if !notice().is_empty() {
             p { class: "notice", role: "status", "{notice}" }

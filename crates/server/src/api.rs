@@ -30,6 +30,8 @@ pub struct App {
     attempts: Mutex<auth::Attempts>,
     tickets: Mutex<HashMap<String, Ticket>>,
     scanning: tokio::sync::Mutex<()>,
+    /// Libraries with a scan queued or running, so clients can say so.
+    busy: Mutex<Vec<i64>>,
     /// Argon2 is deliberately expensive, so only a few may run at once.
     hashing: Arc<tokio::sync::Semaphore>,
     /// Compared against when a username does not exist, to level response times.
@@ -45,15 +47,25 @@ impl App {
             attempts: Default::default(),
             tickets: Default::default(),
             scanning: Default::default(),
+            busy: Default::default(),
             hashing: Arc::new(tokio::sync::Semaphore::new(2)),
             dummy_hash: auth::hash_password(&auth::random_hex::<16>()).expect("hashing works"),
         })
+    }
+
+    #[cfg(test)]
+    pub async fn hold_scan_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.scanning.lock().await
     }
 
     pub fn needs_setup(&self) -> bool {
         self.db()
             .query_row("SELECT NOT EXISTS (SELECT 1 FROM users)", [], |r| r.get(0))
             .unwrap_or(false)
+    }
+
+    fn busy(&self) -> MutexGuard<'_, Vec<i64>> {
+        self.busy.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn db(&self) -> MutexGuard<'_, Connection> {
@@ -409,9 +421,14 @@ async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Libr
                 hidden: r.get(3)?,
                 media: r.get(4)?,
                 ready: r.get(5)?,
+                scanning: false,
             })
         })?
         .collect::<Result<_, _>>()?;
+    let busy = app.busy().clone();
+    for library in &mut rows {
+        library.scanning = busy.contains(&library.id);
+    }
     if user.is_admin {
         for library in &mut rows {
             library.folders = folders(&db, library.id)?;
@@ -553,6 +570,7 @@ async fn add_library(
         kind: "custom".into(),
         media,
         ready: true,
+        scanning: false,
         folders,
         hidden: false,
     }))
@@ -588,7 +606,6 @@ async fn add_folder(
     Json(body): Json<Folder>,
 ) -> Reply<StatusCode> {
     let path = directory(&body.path)?;
-    let _no_scan_running = app.scanning.lock().await;
     let db = app.db();
     require_library(&db, id)?;
     db.execute(
@@ -607,7 +624,6 @@ async fn change_folder(
     Json(body): Json<Folder>,
 ) -> Reply<StatusCode> {
     let path = directory(&body.path)?;
-    let _no_scan_running = app.scanning.lock().await;
     let changed = app
         .db()
         .execute(
@@ -643,7 +659,6 @@ async fn remove_folder(
     _: Admin,
     UrlPath((id, folder)): UrlPath<(i64, i64)>,
 ) -> Reply<StatusCode> {
-    let _no_scan_running = app.scanning.lock().await;
     let mut db = app.db();
     let tx = db.transaction()?;
     let removed = tx.execute(
@@ -664,7 +679,6 @@ async fn remove_library(
     _: Admin,
     UrlPath(id): UrlPath<i64>,
 ) -> Reply<StatusCode> {
-    let _no_scan_running = app.scanning.lock().await;
     let mut db = app.db();
     let tx = db.transaction()?;
     if require_library(&tx, id)? != "custom" {
@@ -715,16 +729,35 @@ async fn scan_library(
     _: Admin,
     UrlPath(id): UrlPath<i64>,
 ) -> Reply<Json<ScanReport>> {
-    Ok(Json(run_scan(&app, id).await?))
+    // A task of its own: closing the page must not throw the scan's work away.
+    tokio::spawn(async move { run_scan(&app, id).await })
+        .await
+        .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))?
+        .map(Json)
+}
+
+/// Marks a library busy for as long as it lives.
+struct Busy<'a>(&'a App, i64);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        let mut busy = self.0.busy();
+        if let Some(at) = busy.iter().position(|id| *id == self.1) {
+            busy.swap_remove(at);
+        }
+    }
 }
 
 async fn run_scan(app: &App, id: i64) -> Reply<ScanReport> {
+    app.busy().push(id);
+    let _busy = Busy(app, id);
     let _one_at_a_time = app.scanning.lock().await;
     let (folders, known) = {
         let db = app.db();
         require_library(&db, id)?;
         (folders(&db, id)?, scan::known(&db, id)?)
     };
+    let scanned = folders.clone();
     if folders.is_empty() {
         return Err(Failure(StatusCode::BAD_REQUEST, "no folder chosen yet"));
     }
@@ -747,7 +780,15 @@ async fn run_scan(app: &App, id: i64) -> Reply<ScanReport> {
         StatusCode::SERVICE_UNAVAILABLE,
         "library directory is not readable; nothing changed",
     ))?;
-    Ok(scan::apply(&mut app.db(), id, plan)?)
+    // Folders can be edited while a scan runs; its results may then be stale.
+    let mut db = app.db();
+    if self::folders(&db, id)? != scanned {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            "folders changed during the scan; scan again",
+        ));
+    }
+    Ok(scan::apply(&mut db, id, plan)?)
 }
 
 const DEFAULT_SCAN_MINUTES: i64 = 60;

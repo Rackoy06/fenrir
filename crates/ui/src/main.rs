@@ -156,6 +156,26 @@ fn Home(
     });
     let mut series = use_resource(move || async move { api_signal().series().await });
 
+    // While the server is scanning, look again every few seconds.
+    use_future(move || async move {
+        let mut was_scanning = false;
+        loop {
+            let wait = "await new Promise(r => setTimeout(r, 4000)); return true;";
+            if document::eval(wait).await.is_err() {
+                return;
+            }
+            let scanning =
+                matches!(&*libraries.peek(), Some(Ok(l)) if l.iter().any(|l| l.scanning));
+            if scanning {
+                libraries.restart();
+            } else if was_scanning {
+                items.restart();
+                series.restart();
+            }
+            was_scanning = scanning;
+        }
+    });
+
     let mut sign_out = move || {
         session::save(None);
         session.set(None);

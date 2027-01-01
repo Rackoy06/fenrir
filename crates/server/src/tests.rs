@@ -555,3 +555,16 @@ async fn an_administrator_can_browse_for_a_folder() {
     let (status, _) = s.call("GET", &uri, "", Value::Null).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn a_folder_saves_while_a_scan_is_running() {
+    let s = server();
+    let token = s.admin().await;
+    let _scan = s.app.hold_scan_lock().await;
+    let (_, all) = s.call("GET", "/api/libraries", &token, Value::Null).await;
+    let url = format!("/api/libraries/{}/folders", all[0]["id"]);
+    let body = json!({"path": s.media.path()});
+    let add = s.call("POST", &url, &token, body);
+    let saved = tokio::time::timeout(std::time::Duration::from_secs(5), add).await;
+    assert_eq!(saved.expect("waited for the scan").0, StatusCode::CREATED);
+}
