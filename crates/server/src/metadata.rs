@@ -423,7 +423,8 @@ fn store_item(
              cast_json = excluded.cast_json, genres = excluded.genres, similar = excluded.similar,
              collection = excluded.collection, collection_poster = excluded.collection_poster,
              edited = 0
-         WHERE ?9 OR (item_meta.tmdb_id IS NULL AND item_meta.title IS NULL)",
+         WHERE ?9 OR (item_meta.tmdb_id IS NULL AND item_meta.title IS NULL
+             AND item_meta.edited = 0)",
         params![
             item,
             found.map(|f| f.id),
@@ -751,7 +752,7 @@ const NOTHING: Failure = Failure(
     "TMDB has nothing by that name; use Change match",
 );
 
-/// Replaces a show's entry, then its episodes'.
+/// Matches a show to something else: its entry, then its episodes'.
 async fn apply_show(
     app: &Shared,
     client: &Client,
@@ -832,7 +833,8 @@ async fn refresh(
                 }
             }
             .ok_or(NOTHING)?;
-            apply_show(&app, &client, library, &series, &found).await?;
+            store_show(&app.db(), library, &series, Some(&found), true)?;
+            fetch_episodes(&app, &client, library, Some(&series), true).await?;
         }
         Subject::Episode {
             item,
@@ -1117,7 +1119,15 @@ async fn artwork(State(app): State<Shared>, UrlPath(name): UrlPath<String>) -> R
     Ok((
         [
             (header::CONTENT_TYPE, kind),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
+            // Shoko's images come from the owner's own server.
+            (
+                header::CACHE_CONTROL,
+                if name.starts_with("shoko") {
+                    "private, max-age=31536000, immutable"
+                } else {
+                    "public, max-age=31536000, immutable"
+                },
+            ),
         ],
         bytes,
     )

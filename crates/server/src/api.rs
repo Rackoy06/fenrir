@@ -1113,7 +1113,8 @@ async fn continue_watching(State(app): State<Shared>, user: User) -> Reply<Json<
         let Some((last, (item, at))) = group
             .iter()
             .enumerate()
-            .filter(|(_, (_, at))| *at > 0)
+            // Progress saved before times were kept has none, and ranks last.
+            .filter(|(_, (item, at))| *at > 0 || item.position_ms > 0)
             .max_by_key(|(_, (_, at))| *at)
         else {
             continue;
@@ -1276,7 +1277,7 @@ async fn media_path(app: &App, session: &str, item_id: i64) -> Reply<PathBuf> {
 }
 
 /// How much is kept before the resume point, so it is possible to step back.
-const REWIND_MS: i64 = 60_000;
+const REWIND_MS: i64 = 10_000;
 const MAX_CONVERSIONS: usize = 3;
 
 async fn start_playing(

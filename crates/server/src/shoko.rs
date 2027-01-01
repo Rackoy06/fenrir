@@ -591,6 +591,15 @@ async fn layout(
 /// Replaces what Shoko said last time. Text edited here is left alone.
 fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
+    // Unlinked while Shoko was being read: leave it unlinked.
+    let linked: bool = tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM shoko_links WHERE library_id = ?1)",
+        [library],
+        |r| r.get(0),
+    )?;
+    if !linked {
+        return Ok(());
+    }
     let kept: HashSet<i64> = layout.items.iter().map(|p| p.item).collect();
     let before: Vec<i64> = tx
         .prepare(

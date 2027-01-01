@@ -18,6 +18,8 @@ pub struct Probe {
     pub video: Option<String>,
     pub audio: Option<String>,
     pub channels: i64,
+    /// Which of the audio tracks `audio` describes.
+    pub audio_track: usize,
 }
 
 impl Probe {
@@ -51,9 +53,10 @@ fn parse(json: &[u8]) -> Option<Probe> {
     let of = |kind: &'static str| streams.iter().filter(move |s| s["codec_type"] == kind);
     // Cover art counts as a video stream; skip it.
     let video = of("video").find(|s| s["disposition"]["attached_pic"] != 1);
-    let audio = of("audio")
-        .find(|s| s["disposition"]["default"] == 1)
-        .or_else(|| of("audio").next());
+    let audio_track = of("audio")
+        .position(|s| s["disposition"]["default"] == 1)
+        .unwrap_or(0);
+    let audio = of("audio").nth(audio_track);
     let name = |s: &serde_json::Value| s["codec_name"].as_str().map(str::to_owned);
     let seconds: f64 = value["format"]["duration"]
         .as_str()
@@ -64,6 +67,7 @@ fn parse(json: &[u8]) -> Option<Probe> {
         video: video.and_then(name),
         audio: audio.and_then(name),
         channels: audio.and_then(|s| s["channels"].as_i64()).unwrap_or(0),
+        audio_track,
     })
 }
 
@@ -132,7 +136,9 @@ pub async fn start(
     command.args(["-protocol_whitelist", "file"]);
     command.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0), "-i"]);
     command.arg(input);
-    command.args(["-map", "0:v:0?", "-map", "0:a:0?", "-sn", "-dn"]);
+    command.args(["-map", "0:v:0?", "-map"]);
+    command.arg(format!("0:a:{}?", probe.audio_track));
+    command.args(["-sn", "-dn"]);
     command.args(["-c:v", "copy"]);
     if probe.video.as_deref() == Some("hevc") {
         // The tag Apple devices require.
@@ -209,6 +215,7 @@ mod tests {
         assert_eq!(probe.duration_ms, 90_500);
         assert_eq!(probe.video.as_deref(), Some("h264"));
         assert_eq!(probe.audio.as_deref(), Some("dts"));
+        assert_eq!(probe.audio_track, 1);
         assert!(probe.audio_needs_converting());
         assert!(!Probe::default().audio_needs_converting());
     }

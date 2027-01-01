@@ -865,10 +865,16 @@ async fn shows_and_episodes_are_named_and_ordered() {
     assert_eq!(details["cast"][0]["role"], "Hero");
     let episode = format!("item={}", inside["items"][0]["id"]);
     assert_eq!(s.details(&token, &episode).await["cast"][0]["name"], "Ann");
+    let edit = json!({"title": "My Zebra", "year": 2001, "overview": "Mine."});
+    let url = format!("/api/details?{episode}");
+    let (status, _) = s.call("PUT", &url, &token, edit).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
     let url = format!("/api/details/refresh?{show}");
     let (status, _) = s.call("POST", &url, &token, Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert_eq!(s.items(&token).await[0]["title"], "Zebra");
+    // Updating the show keeps what was typed for an episode.
+    assert_eq!(s.details(&token, &episode).await["title"], "My Zebra");
+    assert_eq!(s.items(&token).await[0]["title"], "My Zebra");
 }
 
 #[tokio::test]

@@ -9,7 +9,7 @@
 - Sound a browser cannot play (AC3, DTS, TrueHD) is converted to AAC and files
   that will not open are repackaged, picture untouched. No video transcoding,
   subtitles or audio track choice: the default track is used.
-- A conversion starts a minute before the resume point and its timeline grows as
+- A conversion starts ten seconds before the resume point and its timeline grows as
   it goes. It uses disk space up to about the size of the film, in
   `/config/transcode`, until you leave the player.
 - Native playback engines (libmpv, Media3, AVPlayer) not started.
@@ -25,7 +25,7 @@
   empty until it holds related titles. Shoko anime has no collections.
 - The Windows program file itself has no icon yet, only its window.
 - The first automatic match can be wrong; use **Change match** on its page.
-- Refresh and Change match on a show replace edits made to its episodes.
+- Change match on a show replaces edits made to its episodes.
 - Renaming a show's folder loses its match and edits.
 - Metadata is in English only. It is not re-fetched on a schedule, so ratings
   are as they were when fetched.
