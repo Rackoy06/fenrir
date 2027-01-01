@@ -79,6 +79,10 @@ async function browser_(browser) {
   await page.getByRole("button", { name: "Move TV up" }).click();
   await page.waitForFunction(() => document.querySelector("nav").children[1].textContent === "TV");
   ok("web: libraries can be reordered", true);
+  const rows = page.locator(".libraries > li");
+  await rows.nth(2).locator(".handle").dragTo(rows.nth(0));
+  await page.waitForFunction(() => document.querySelector("nav").children[1].textContent === "Anime");
+  ok("web: libraries can be dragged into order", (await nav.allTextContents()).join() === "Home,Anime,TV,Movies,Settings");
   await page.screenshot({ path: `${shots}/web-settings.png` });
   await nav.filter({ hasText: "TV" }).click();
   await browseAndPlay(page, "web");

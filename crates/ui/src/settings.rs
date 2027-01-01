@@ -15,6 +15,8 @@ pub fn Settings(
     let mut notice = use_signal(String::new);
     let mut name = use_signal(String::new);
     let mut path = use_signal(String::new);
+    // Position of the library being dragged.
+    let mut dragged = use_signal(|| None::<usize>);
 
     let layout: Vec<LayoutEntry> = libraries
         .iter()
@@ -54,8 +56,43 @@ pub fn Settings(
         p { role: "status", "{notice}" }
         ul { class: "libraries",
             for (index, library) in libraries.into_iter().enumerate() {
-                li { key: "{library.id}",
+                li {
+                    key: "{library.id}",
+                    class: if dragged() == Some(index) { "dragged" },
+                    ondragover: move |e| {
+                        if dragged().is_some() {
+                            e.prevent_default();
+                        }
+                    },
+                    ondrop: {
+                        let layout = layout.clone();
+                        move |e: DragEvent| {
+                            e.prevent_default();
+                            let mut next = layout.clone();
+                            let from = dragged.take().filter(|from| *from != index && *from < next.len());
+                            async move {
+                                if let Some(from) = from {
+                                    let moved = next.remove(from);
+                                    next.insert(index, moved);
+                                    save_layout(next).await;
+                                }
+                            }
+                        }
+                    },
                     div { class: "row",
+                        span {
+                            class: "handle",
+                            draggable: "true",
+                            title: "Drag to reorder",
+                            "aria-hidden": "true",
+                            ondragstart: move |e| {
+                                // Firefox only starts a drag that carries data.
+                                let _ = e.data_transfer().set_data("text/plain", "library");
+                                dragged.set(Some(index));
+                            },
+                            ondragend: move |_| dragged.set(None),
+                            "⠿"
+                        }
                         strong { "{library.name}" }
                         label {
                             input {
