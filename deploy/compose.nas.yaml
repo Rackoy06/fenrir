@@ -1,0 +1,24 @@
+# Fenrir Media Server from the published image. See docs/DEPLOYMENT.md.
+services:
+  fenrir:
+    image: ${FENRIR_IMAGE:-ghcr.io/rackoy06/fenrir-server:latest}
+    container_name: fenrir
+    user: "${PUID:-568}:${PGID:-568}"
+    environment:
+      TZ: ${TZ:-Europe/London}
+    volumes:
+      # Must already exist and belong to PUID:PGID.
+      - type: bind
+        source: ${CONFIG_PATH:-./configs/fenrir}
+        target: /config
+        bind:
+          create_host_path: false
+      - ${MEDIA_PATH:?set MEDIA_PATH}:/media:ro
+    ports:
+      # Your NAS's LAN address. No TLS yet: never expose this to the internet.
+      - "${FENRIR_BIND_IP:?set FENRIR_BIND_IP}:8940:8940"
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped

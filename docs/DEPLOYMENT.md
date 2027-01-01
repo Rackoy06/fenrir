@@ -7,7 +7,25 @@ Two separate products:
 | **Fenrir Media Server** | Docker image for the NAS | database, accounts, scanning, streaming, browser player and admin |
 | **Fenrir** | client download for PCs and devices | browsing and playback only: no server, database, scanner or server mode |
 
-## Server with Docker Compose (tested in CI, not yet on a NAS)
+## NAS: use the published image
+CI publishes `ghcr.io/rackoy06/fenrir-server` (private, x86-64) after the tests
+pass. Nothing is compiled on the NAS.
+
+1. On GitHub: Settings, Developer settings, Personal access tokens, **Tokens
+   (classic)**. Create one with only `read:packages` and an expiry date.
+2. On the NAS, sign in once and paste the token at the password prompt:
+   `sudo docker login ghcr.io -u Rackoy06`
+3. Make a folder for Fenrir containing [compose.nas.yaml](../deploy/compose.nas.yaml)
+   as `compose.yaml`, then create its config directory:
+   `mkdir -p configs/fenrir && sudo chown 568:568 configs/fenrir`
+4. Put `MEDIA_PATH=` and `FENRIR_BIND_IP=` (the NAS LAN address) in a `.env`
+   file beside it, then `sudo docker compose up -d`.
+5. `sudo docker logs fenrir` shows the setup code. Open `http://<NAS address>:8940`.
+
+Update with `sudo docker compose pull && sudo docker compose up -d`.
+Docker stores the token on the NAS; revoke it on GitHub if that is ever a concern.
+
+## Build from source with Docker Compose
 1. Create the config directory and give it to the container user:
    `mkdir -p deploy/configs/fenrir && chown ${PUID:-568}:${PGID:-568} deploy/configs/fenrir`
 2. `MEDIA_PATH=/mnt/tank/media FENRIR_BIND_IP=192.168.x.y docker compose -f deploy/compose.yaml up -d --build`

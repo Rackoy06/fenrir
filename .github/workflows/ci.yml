@@ -20,7 +20,11 @@ jobs:
       - run: cargo test --locked
 
   container:
+    needs: test
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
     timeout-minutes: 45
     env:
       MEDIA_PATH: ${{ github.workspace }}/test-media
@@ -53,6 +57,26 @@ jobs:
           docker compose -f deploy/compose.yaml restart
           docker compose -f deploy/compose.yaml up -d --wait
           cd tests/e2e && PHASE=restarted node run.js
+      - name: The NAS compose file works with this image
+        env:
+          FENRIR_IMAGE: fenrir-server:local
+          FENRIR_BIND_IP: 127.0.0.1
+          CONFIG_PATH: ${{ github.workspace }}/deploy/configs/fenrir
+        run: |
+          docker compose -f deploy/compose.yaml down
+          docker compose -f deploy/compose.nas.yaml up -d --wait
+          cd tests/e2e && PHASE=restarted node run.js
+      - name: Publish the tested image
+        if: github.ref == 'refs/heads/main'
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/fenrir-server
+          for tag in latest "sha-${GITHUB_SHA::7}"; do
+            docker tag fenrir-server:local "$image:$tag"
+            docker push "$image:$tag"
+          done
       - name: Server log
         if: failure()
         run: docker logs fenrir

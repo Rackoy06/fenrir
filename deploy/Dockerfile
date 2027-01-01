@@ -12,6 +12,7 @@ RUN wasm-bindgen --target web --no-typescript --out-dir /web --out-name fenrir t
 RUN cp -r crates/ui/web/. /web/ && mkdir /config
 
 FROM debian:trixie-slim
+LABEL org.opencontainers.image.source=https://github.com/Rackoy06/fenrir
 COPY --from=build /src/target/release/fenrir-server /usr/local/bin/
 COPY --from=build /web /usr/share/fenrir/web
 COPY --from=build --chown=568:568 /config /config
