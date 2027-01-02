@@ -139,7 +139,7 @@ button.quick { position: absolute; top: 50%; left: 50%; translate: -50% -50%; wi
 .selection strong { margin: 0 .5rem; }
 .selection button:not(.primary, .quiet) { background: #ffffff14; }
 /* A season's title, with the way back to all of them. */
-.season-head { display: flex; align-items: center; gap: .3rem; margin: 1.2rem 0 .8rem -.6rem; }
+.season-head { scroll-margin-top: 1rem; display: flex; align-items: center; gap: .3rem; margin: 1.2rem 0 .8rem -.6rem; }
 .season-head h3 { margin: 0; font-size: 1.2rem; }
 
 .credit { font-size: .85rem; color: var(--dim); }
@@ -164,6 +164,9 @@ button.quick { position: absolute; top: 50%; left: 50%; translate: -50% -50%; wi
 .facts { flex: 1 1 24rem; max-width: 70rem; }
 .facts h2 { font-size: 2.6rem; font-weight: 700; }
 .meta { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; color: #c4c4cc; font-size: 1.05rem; margin: .6rem 0 1.4rem; }
+/* The show and season are links, in the line's own look. */
+.meta button { display: inline; min-height: 0; padding: 0; border: 0; border-radius: .15rem; background: none; text-align: inherit; }
+.meta button:hover:not(:disabled) { color: var(--fg); text-decoration: underline; text-underline-offset: .2em; filter: none; }
 .info .row > button:not(.play, .primary), .info .row .dots { background: #ffffff1c; }
 button.play { min-width: 9rem; min-height: 2.75rem; font-size: 1.05rem; }
 .overview { white-space: pre-line; max-width: 55rem; font-size: 1.05rem; line-height: 1.65; margin-top: 1.2rem; }
