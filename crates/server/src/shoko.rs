@@ -622,7 +622,8 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
              ON CONFLICT (item_id) DO UPDATE SET source = 'shoko', show = excluded.show,
                  season_title = excluded.season_title, season = excluded.season,
                  episode = excluded.episode, tmdb_id = excluded.tmdb_id,
-                 poster = excluded.poster, rating = excluded.rating, cast_json = NULL,
+                 poster = CASE WHEN own_poster THEN poster ELSE excluded.poster END,
+                 rating = excluded.rating, cast_json = NULL,
                  title = CASE WHEN edited THEN title ELSE excluded.title END,
                  year = CASE WHEN edited THEN year ELSE excluded.year END,
                  overview = CASE WHEN edited THEN overview ELSE excluded.overview END",
@@ -682,7 +683,8 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
                  rating, cast_json, similar)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
              ON CONFLICT (library_id, series) DO UPDATE SET tmdb_id = excluded.tmdb_id,
-                 poster = excluded.poster, rating = excluded.rating, cast_json = excluded.cast_json,
+                 poster = CASE WHEN own_poster THEN poster ELSE excluded.poster END,
+                 rating = excluded.rating, cast_json = excluded.cast_json,
                  similar = excluded.similar,
                  title = CASE WHEN edited THEN title ELSE excluded.title END,
                  year = CASE WHEN edited THEN year ELSE excluded.year END,

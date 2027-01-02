@@ -200,6 +200,7 @@ fn Tile(
     }
     if is_admin {
         entries.push((Action::Edit, "Edit details"));
+        entries.push((Action::Poster, "Change poster"));
         entries.push((Action::Refresh, "Update details"));
         // Shoko decides what its shows are; episodes follow their show.
         let shoko = shown

@@ -281,6 +281,21 @@ CREATE TABLE playlist_items (
     PRIMARY KEY (playlist_id, item_id)
 );
 "#,
+    // Ratings by name. A NULL number has not been looked for; an empty one is none.
+    r#"
+ALTER TABLE item_meta ADD COLUMN imdb_id TEXT;
+ALTER TABLE show_meta ADD COLUMN imdb_id TEXT;
+-- A poster the administrator picked, which fetching leaves alone.
+ALTER TABLE item_meta ADD COLUMN own_poster INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE show_meta ADD COLUMN own_poster INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE scores (
+    imdb_id TEXT PRIMARY KEY,
+    imdb REAL,
+    tomatoes INTEGER,
+    imdb_at INTEGER NOT NULL DEFAULT 0,
+    omdb_at INTEGER NOT NULL DEFAULT 0
+);
+"#,
 ];
 
 /// How many changes of layout this version knows.

@@ -457,6 +457,51 @@ impl Api {
         self.change(Method::PUT, path, Some(&OwnKey { key })).await
     }
 
+    pub async fn save_omdb_key(&self, key: String) -> Result<(), String> {
+        let path = "/api/metadata/omdb".into();
+        self.change(Method::PUT, path, Some(&OwnKey { key })).await
+    }
+
+    pub async fn posters(&self, target: &Target) -> Result<PosterChoices, String> {
+        let path = format!("/api/posters?{}", query(target));
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn pick_poster(&self, target: &Target, name: String) -> Result<(), String> {
+        let path = format!("/api/posters?{}", query(target));
+        self.change(Method::PUT, path, Some(&PosterChoice { name }))
+            .await
+    }
+
+    pub async fn automatic_poster(&self, target: &Target) -> Result<(), String> {
+        let path = format!("/api/posters?{}", query(target));
+        self.change(Method::DELETE, path, None::<&()>).await
+    }
+
+    pub async fn upload_poster(&self, target: &Target, picture: Vec<u8>) -> Result<(), String> {
+        let url = format!(
+            "{}/api/posters?{}",
+            self.server.trim_end_matches('/'),
+            query(target)
+        );
+        let response = Client::new()
+            .post(url)
+            .bearer_auth(&self.token)
+            .body(picture)
+            .send()
+            .await
+            .map_err(|_| "cannot reach the server".to_string())?;
+        if response.status().is_success() {
+            return Ok(());
+        }
+        Err(response
+            .text()
+            .await
+            .ok()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| "the picture was too large or refused".into()))
+    }
+
     pub async fn save_tvdb_key(&self, key: String, pin: String) -> Result<(), String> {
         let path = "/api/metadata/tvdb".into();
         self.change(Method::PUT, path, Some(&TvdbKey { key, pin }))

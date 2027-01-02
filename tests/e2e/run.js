@@ -95,7 +95,7 @@ async function metadata(page) {
   ok("details: a show counts what is left to watch", (await show.locator(".badge").textContent()) === "3");
   await openShow(page);
   await page.getByText("A made-up show for testing.").waitFor();
-  await page.getByText("★ 7.8").waitFor();
+  await page.locator(".score", { hasText: "TMDB" }).getByText("7.8").waitFor();
   await page.getByText("Ann Example").waitFor();
   ok("details: the show has a description, rating and cast", true);
   ok("details: the cast row has arrows", (await page.getByRole("button", { name: "Scroll Cast on" }).count()) === 1);
@@ -175,6 +175,35 @@ async function films(page) {
   await page.getByRole("heading", { name: "Recommended" }).waitFor();
   ok("films: a film's page recommends another", (await page.locator(".card", { hasText: "Moon Two" }).count()) === 1);
   await page.screenshot({ path: `${shots}/web-film.png` });
+  // Ratings say whose they are.
+  const score = (name) => page.locator(".score", { hasText: name });
+  await call(page, "PUT", "/metadata/omdb", { key: "test" });
+  await page.waitForTimeout(2000);
+  await goTo(page, "Movies");
+  await page.locator(".tile", { hasText: "Moon One" }).locator("strong").click();
+  await score("IMDb").getByText("8.1").waitFor();
+  await score("Rotten Tomatoes").getByText("91%").waitFor();
+  ok("ratings: IMDb and Rotten Tomatoes are named", true);
+  // Another poster from the list, then one of our own.
+  const art = () => page.locator(".info .art").getAttribute("src");
+  const change = async () => {
+    await page.getByRole("button", { name: "More options" }).click();
+    await page.getByRole("menuitem", { name: "Change poster" }).click();
+  };
+  await change();
+  await page.getByRole("button", { name: "Use poster 1" }).click();
+  await page.waitForFunction(() => document.querySelector(".info .art")?.src.includes("moonalt"));
+  ok("posters: another can be picked", true);
+  await change();
+  const picture = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNsaGioBwAFhAKAp+0kJgAAAABJRU5ErkJggg==", "base64");
+  await page.locator(".posters input[type=file]").setInputFiles({ name: "mine.png", mimeType: "image/png", buffer: picture });
+  await page.waitForFunction(() => document.querySelector(".info .art")?.src.includes("/own"));
+  await page.waitForFunction(() => document.querySelector(".info .art")?.naturalWidth > 0);
+  ok("posters: one's own can be uploaded", (await art()).includes("/own"));
+  await change();
+  await page.getByRole("button", { name: "Automatic" }).click();
+  await page.waitForFunction(() => document.querySelector(".info .art")?.src.endsWith("/moon.png"));
+  ok("posters: and Automatic puts the usual one back", true);
   const folder = (await (await call(page, "GET", "/libraries")).json()).find((l) => l.id === id).folders[0].id;
   await call(page, "DELETE", `/libraries/${id}/folders/${folder}`);
   await page.reload();
@@ -504,6 +533,11 @@ async function browser_(browser) {
   await page.screenshot({ path: `${shots}/web-import.png`, fullPage: true });
   // Put it back: later checks count what is unwatched.
   const bars = (await (await call(page, "GET", "/items?search=Colour")).json()).items[0];
+  await call(page, "PUT", `/items/${bars.id}/progress`, { position_ms: 0, watched: false });
+  // Something left part-way arrives with its bar, not just the word "Resume".
+  await call(page, "POST", "/import", { source: "plex", url: SHOKO.replace(/shoko$/, "plex2"), token: "t", user: "", into: (await (await call(page, "GET", "/users")).json()).find((u) => u.is_admin).id, apply: true });
+  const part = (await (await call(page, "GET", "/items?search=Colour")).json()).items[0];
+  ok("import: a part-way place comes with its length", part.position_ms === 2000 && part.duration_ms > 0);
   await call(page, "PUT", `/items/${bars.id}/progress`, { position_ms: 0, watched: false });
   await nav.filter({ hasText: "TV" }).click();
   await openShow(page);

@@ -16,6 +16,8 @@ services:
       FENRIR_TMDB_KEY: ${FENRIR_TMDB_KEY:-}
       FENRIR_TVDB_URL: ${FENRIR_TVDB_URL:-}
       FENRIR_FILLER_URL: ${FENRIR_FILLER_URL:-}
+      FENRIR_IMDB_URL: ${FENRIR_IMDB_URL:-}
+      FENRIR_OMDB_URL: ${FENRIR_OMDB_URL:-}
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:

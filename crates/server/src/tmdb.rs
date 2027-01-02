@@ -14,6 +14,9 @@ pub struct Config {
     pub api: String,
     pub images: String,
     pub key: Option<String>,
+    /// Where IMDb's rating files and OMDb are; empty for nowhere.
+    pub imdb: String,
+    pub omdb: String,
     /// For shows TMDB does not have.
     pub tvdb: tvdb::Config,
     /// Where filler lists are read from; empty for nowhere.
@@ -29,6 +32,8 @@ impl Config {
                 .unwrap_or_else(|| "https://image.tmdb.org/t/p".into()),
             key: var("FENRIR_TMDB_KEY")
                 .or_else(|| BUILT_IN_KEY.filter(|k| !k.is_empty()).map(str::to_owned)),
+            imdb: var("FENRIR_IMDB_URL").unwrap_or_else(|| "https://datasets.imdbws.com".into()),
+            omdb: var("FENRIR_OMDB_URL").unwrap_or_else(|| "https://www.omdbapi.com".into()),
             tvdb: tvdb::Config::from_env(),
             filler: var("FENRIR_FILLER_URL").unwrap_or_else(|| crate::filler::SITE.into()),
         }
@@ -57,6 +62,8 @@ pub struct Found {
     pub season_sizes: Vec<(i64, i64)>,
     /// The film series it belongs to, and that series' poster.
     pub collection: Option<(String, Option<String>)>,
+    /// IMDb's number for it, for its rating there.
+    pub imdb: Option<String>,
 }
 
 /// A limit only against nonsense: the whole cast is kept.
@@ -168,6 +175,11 @@ fn found(value: &Value) -> Option<Found> {
             .flatten()
             .filter_map(|s| Some((s["season_number"].as_i64()?, s["episode_count"].as_i64()?)))
             .collect(),
+        // A film says it outright; a show among its other numbers.
+        imdb: value["imdb_id"]
+            .as_str()
+            .or_else(|| value["external_ids"]["imdb_id"].as_str())
+            .and_then(crate::ratings::imdb_id),
         collection: value["belongs_to_collection"]["name"].as_str().map(|name| {
             let poster = value["belongs_to_collection"]["poster_path"].as_str();
             (name.to_owned(), poster.and_then(image_name))
@@ -299,7 +311,10 @@ impl Client {
         }
         let (path, credits) = match kind {
             Kind::Movie => (format!("/movie/{id}"), "credits,recommendations"),
-            Kind::Tv => (format!("/tv/{id}"), "aggregate_credits,recommendations"),
+            Kind::Tv => (
+                format!("/tv/{id}"),
+                "aggregate_credits,recommendations,external_ids",
+            ),
         };
         let query = [("append_to_response", credits.to_owned())];
         Ok(self.get(&path, &query).await?.as_ref().and_then(found))
@@ -323,6 +338,23 @@ impl Client {
                     .collect()
             })
             .unwrap_or_default())
+    }
+
+    /// Every poster TMDB has for a film or show, in English or without words.
+    pub async fn posters(&self, kind: Kind, id: i64) -> Result<Vec<String>, Error> {
+        let path = match kind {
+            Kind::Movie => format!("/movie/{id}/images"),
+            Kind::Tv => format!("/tv/{id}/images"),
+        };
+        let query = [("include_image_language", "en,null".to_owned())];
+        let reply = self.get(&path, &query).await?.unwrap_or_default();
+        Ok(reply["posters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| image_name(p["file_path"].as_str()?))
+            .take(40)
+            .collect())
     }
 
     pub async fn image(&self, name: &str) -> Result<Vec<u8>, Error> {

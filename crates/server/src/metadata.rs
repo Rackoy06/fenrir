@@ -4,7 +4,8 @@
 use crate::api::{Admin, Failure, NOT_FOUND, Reply, Shared, User, require_item};
 use crate::shoko;
 use crate::tmdb::{self, Client, Error, Found, Kind};
-use axum::extract::{Path as UrlPath, Query, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -22,6 +23,14 @@ pub fn routes() -> Router<Shared> {
         .route("/api/details/matches", get(matches))
         .route("/api/details/match", post(choose))
         .route("/api/details/similar", get(similar))
+        .route(
+            "/api/posters",
+            get(posters)
+                .put(pick_poster)
+                .post(upload_poster)
+                .delete(automatic_poster)
+                .layer(DefaultBodyLimit::max(LARGEST_POSTER)),
+        )
         .route("/api/libraries/{id}/refresh", post(refresh_library))
         .route("/api/artwork/{name}", get(artwork))
         .route("/api/metadata/key", get(key_status).put(save_key))
@@ -144,6 +153,8 @@ pub async fn fetch_library(app: &Shared, library: i64, again: bool) {
     fill_library(app, library, again).await;
     // Apart, as the filler lists are read slowly.
     let app = app.clone();
+    let rated = app.clone();
+    tokio::spawn(async move { crate::ratings::update(&rated).await });
     tokio::spawn(async move {
         crate::filler::update(&app, library).await;
         crate::segments::update(&app, library).await;
@@ -190,13 +201,13 @@ fn forget_unmatched(app: &Shared, library: i64, films: bool) {
     if films {
         let _ = db.execute(
             "DELETE FROM item_meta WHERE tmdb_id IS NULL AND title IS NULL AND source IS NULL
-             AND edited = 0 AND item_id IN (SELECT id FROM items WHERE library_id = ?1)",
+             AND edited = 0 AND own_poster = 0 AND item_id IN (SELECT id FROM items WHERE library_id = ?1)",
             [library],
         );
     }
     let _ = db.execute(
         "DELETE FROM show_meta WHERE library_id = ?1 AND tmdb_id IS NULL AND title IS NULL
-         AND edited = 0 AND series NOT LIKE 'shoko:%'",
+         AND edited = 0 AND own_poster = 0 AND series NOT LIKE 'shoko:%'",
         [library],
     );
     let cached = format!("shoko{library}x");
@@ -215,8 +226,11 @@ fn update_item(db: &Connection, item: i64, found: &Found) -> rusqlite::Result<()
              title = CASE WHEN edited THEN title ELSE ?3 END,
              year = CASE WHEN edited THEN year ELSE ?4 END,
              overview = CASE WHEN edited THEN overview ELSE ?5 END,
-             poster = ?6, rating = ?7, cast_json = ?8, genres = ?9, similar = ?10,
-             collection = ?11, collection_poster = ?12
+             poster = CASE WHEN own_poster THEN poster ELSE ?6 END,
+             rating = ?7, cast_json = ?8, genres = ?9, similar = ?10,
+             collection = ?11, collection_poster = ?12,
+             -- An episode's number is found from its show's, later.
+             imdb_id = CASE WHEN season IS NULL THEN ?13 END
          WHERE item_id = ?1",
         params![
             item,
@@ -231,6 +245,7 @@ fn update_item(db: &Connection, item: i64, found: &Found) -> rusqlite::Result<()
             similar_ids(Some(found)),
             collection(Some(found)),
             found.collection.as_ref().and_then(|c| c.1.as_ref()),
+            found.imdb.as_deref().unwrap_or_default(),
         ],
     )?;
     Ok(())
@@ -243,7 +258,8 @@ fn update_show(db: &Connection, library: i64, series: &str, found: &Found) -> ru
              title = CASE WHEN edited THEN title ELSE ?3 END,
              year = CASE WHEN edited THEN year ELSE ?4 END,
              overview = CASE WHEN edited THEN overview ELSE ?5 END,
-             poster = ?6, rating = ?7, cast_json = ?8, genres = ?9, similar = ?10
+             poster = CASE WHEN own_poster THEN poster ELSE ?6 END,
+             rating = ?7, cast_json = ?8, genres = ?9, similar = ?10, imdb_id = ?11
          WHERE library_id = ?1 AND series = ?2",
         params![
             library,
@@ -256,6 +272,7 @@ fn update_show(db: &Connection, library: i64, series: &str, found: &Found) -> ru
             cast_json(found),
             genres(Some(found)),
             similar_ids(Some(found)),
+            found.imdb.as_deref().unwrap_or_default(),
         ],
     )?;
     store_seasons(db, library, series, found)
@@ -303,7 +320,7 @@ async fn fetch_films(
         .prepare(
             "SELECT i.id, m.tmdb_id FROM items i JOIN item_meta m ON m.item_id = i.id
              WHERE i.library_id = ?1 AND m.source IS NULL AND m.tmdb_id IS NOT NULL
-               AND (?2 OR m.genres IS NULL OR m.collection IS NULL)",
+               AND (?2 OR m.genres IS NULL OR m.collection IS NULL OR m.imdb_id IS NULL)",
         )
         .and_then(|mut s| {
             s.query_map(params![library, again], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -345,7 +362,7 @@ async fn fetch_shows(
         .db()
         .prepare(
             "SELECT series, tmdb_id FROM show_meta WHERE library_id = ?1 AND tmdb_id IS NOT NULL
-             AND (?2 OR genres IS NULL OR series NOT IN
+             AND (?2 OR genres IS NULL OR imdb_id IS NULL OR series NOT IN
                  (SELECT series FROM season_meta WHERE library_id = ?1))
              AND series NOT LIKE 'shoko:%'",
         )
@@ -442,14 +459,15 @@ fn store_item(
 ) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO item_meta (item_id, tmdb_id, title, year, overview, poster, season, episode,
-             rating, cast_json, genres, similar, collection, collection_poster)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, ?13, ?14, ?15)
+             rating, cast_json, genres, similar, collection, collection_poster, imdb_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
          ON CONFLICT (item_id) DO UPDATE SET tmdb_id = excluded.tmdb_id, title = excluded.title,
-             year = excluded.year, overview = excluded.overview, poster = excluded.poster,
+             year = excluded.year, overview = excluded.overview,
+             poster = CASE WHEN own_poster THEN poster ELSE excluded.poster END,
              season = excluded.season, episode = excluded.episode, rating = excluded.rating,
              cast_json = excluded.cast_json, genres = excluded.genres, similar = excluded.similar,
              collection = excluded.collection, collection_poster = excluded.collection_poster,
-             edited = 0
+             edited = 0, imdb_id = excluded.imdb_id
          WHERE ?9 OR (item_meta.tmdb_id IS NULL AND item_meta.title IS NULL
              AND item_meta.edited = 0)",
         params![
@@ -468,6 +486,9 @@ fn store_item(
             similar_ids(found),
             collection(found),
             found.and_then(|f| f.collection.as_ref()?.1.as_ref()),
+            number
+                .is_none()
+                .then(|| found.and_then(|f| f.imdb.as_deref()).unwrap_or_default()),
         ],
     )?;
     Ok(())
@@ -511,12 +532,13 @@ fn store_show(
 ) -> rusqlite::Result<()> {
     db.execute(
         "INSERT INTO show_meta (library_id, series, tmdb_id, title, year, overview, poster,
-             rating, cast_json, genres, similar)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9, ?10, ?11, ?12)
+             rating, cast_json, genres, similar, imdb_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?9, ?10, ?11, ?12, ?13)
          ON CONFLICT (library_id, series) DO UPDATE SET tmdb_id = excluded.tmdb_id,
              title = excluded.title, year = excluded.year, overview = excluded.overview,
-             poster = excluded.poster, rating = excluded.rating, cast_json = excluded.cast_json, genres = excluded.genres, similar = excluded.similar,
-             edited = 0
+             poster = CASE WHEN own_poster THEN poster ELSE excluded.poster END,
+             rating = excluded.rating, cast_json = excluded.cast_json, genres = excluded.genres, similar = excluded.similar,
+             edited = 0, imdb_id = excluded.imdb_id
          WHERE ?8",
         params![
             library,
@@ -531,6 +553,7 @@ fn store_show(
             found.map(cast_json),
             genres(found),
             similar_ids(found),
+            found.and_then(|f| f.imdb.as_deref()).unwrap_or_default(),
         ],
     )?;
     if let Some(found) = found {
@@ -651,6 +674,7 @@ struct Stored {
     cast: Vec<Person>,
     genres: Vec<String>,
     similar: Vec<String>,
+    imdb: String,
 }
 
 fn stored(db: &Connection, subject: &Subject) -> rusqlite::Result<Stored> {
@@ -668,10 +692,12 @@ fn stored(db: &Connection, subject: &Subject) -> rusqlite::Result<Stored> {
                 .unwrap_or_default(),
             genres: split(r.get(7)?),
             similar: split(r.get(8)?),
+            imdb: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
         })
     };
     const COLUMNS: &str =
-        "SELECT tmdb_id, title, year, overview, poster, rating, cast_json, genres, similar";
+        "SELECT tmdb_id, title, year, overview, poster, rating, cast_json, genres, similar,
+             imdb_id";
     let row = match subject {
         Subject::Show { library, series } => db
             .query_row(
@@ -747,7 +773,22 @@ async fn details(
             .collect::<Result<_, _>>()?,
         _ => Vec::new(),
     };
+    let (imdb, tomatoes) = crate::ratings::of(&db, &stored.imdb)?;
+    // Whose the other rating is.
+    let anidb = shoko
+        || match target.item {
+            Some(item) => from_shoko(&db, item)?,
+            None => false,
+        };
+    let rated_by = match stored.tmdb_id {
+        _ if anidb => "AniDB",
+        Some(id) if id < 0 => "TheTVDB",
+        _ => "TMDB",
+    };
     Ok(Json(Details {
+        imdb,
+        tomatoes,
+        rated_by: rated_by.into(),
         season_posters,
         // TheTVDB's entries are kept under negative numbers.
         tvdb: stored.tmdb_id.is_some_and(|id| id < 0),
@@ -1005,6 +1046,7 @@ async fn choose(
     let kind = search_kind(&subject)?;
     let client = client(&app)?;
     let found = client.by_id(kind, body.id).await?.ok_or(NOT_FOUND)?;
+    unpin(&app.db(), &subject)?;
     match subject {
         Subject::Show { library, series } => {
             apply_show(&app, &client, library, &series, &found).await?
@@ -1195,11 +1237,13 @@ async fn fetched(app: &Shared, name: &str, path: &std::path::Path) -> Reply<Vec<
         [name],
         |r| r.get(0),
     )?;
-    if !known {
+    if !known && !app.offered().contains(name) {
         return Err(NOT_FOUND);
     }
     match tokio::fs::read(path).await {
         Ok(bytes) => Ok(bytes),
+        // An uploaded picture has nowhere else to come from.
+        Err(_) if name.starts_with("own") => Err(NOT_FOUND),
         Err(_) => {
             let bytes = if name.starts_with("shoko") {
                 shoko::image(app, name).await.ok_or(NOT_FOUND)?
@@ -1243,6 +1287,7 @@ async fn key_status(State(app): State<Shared>, _: Admin) -> Reply<Json<KeyStatus
     )?;
     Ok(Json(KeyStatus {
         built_in: app.tmdb.key.is_some(),
+        omdb: secret(&db, "omdb")?.is_some(),
         own: own_key(&db)?.is_some(),
         tvdb: app.tmdb.tvdb.key.is_some() || secret(&db, "tvdb")?.is_some(),
         tvdb_own: secret(&db, "tvdb")?.is_some(),
@@ -1338,5 +1383,164 @@ async fn save_tvdb_key(
             tokio::spawn(async move { fetch_library(&app, library, true).await });
         }
     }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Enough for any poster, and no more.
+const LARGEST_POSTER: usize = 8 * 1024 * 1024;
+
+/// Lets fetching choose the poster again. An uploaded one is let go of at once.
+fn unpin(db: &Connection, subject: &Subject) -> rusqlite::Result<()> {
+    const SET: &str = "SET own_poster = 0,
+        poster = CASE WHEN poster LIKE 'own%' THEN NULL ELSE poster END";
+    match subject {
+        Subject::Show { library, series } => db.execute(
+            &format!("UPDATE show_meta {SET} WHERE library_id = ?1 AND series = ?2"),
+            params![library, series],
+        )?,
+        Subject::Film { item, .. }
+        | Subject::Episode { item, .. }
+        | Subject::Other { item, .. } => db.execute(
+            &format!("UPDATE item_meta {SET} WHERE item_id = ?1"),
+            [item],
+        )?,
+    };
+    Ok(())
+}
+
+fn pin(db: &Connection, subject: &Subject, poster: &str) -> rusqlite::Result<()> {
+    match subject {
+        Subject::Show { library, series } => db.execute(
+            "INSERT INTO show_meta (library_id, series, poster, own_poster) VALUES (?1, ?2, ?3, 1)
+             ON CONFLICT (library_id, series) DO UPDATE SET poster = excluded.poster,
+                 own_poster = 1",
+            params![library, series, poster],
+        )?,
+        Subject::Film { item, .. }
+        | Subject::Episode { item, .. }
+        | Subject::Other { item, .. } => db.execute(
+            "INSERT INTO item_meta (item_id, poster, own_poster) VALUES (?1, ?2, 1)
+             ON CONFLICT (item_id) DO UPDATE SET poster = excluded.poster, own_poster = 1",
+            params![item, poster],
+        )?,
+    };
+    Ok(())
+}
+
+/// The posters to choose between: TMDB's, for what it knows.
+async fn posters(
+    State(app): State<Shared>,
+    user: User,
+    _: Admin,
+    Query(target): Query<Target>,
+) -> Reply<Json<PosterChoices>> {
+    let (kind, id, chosen) = {
+        let db = app.db();
+        let subject = subject(&db, &user, &target)?;
+        let chosen: bool = match &subject {
+            Subject::Show { library, series } => db.query_row(
+                "SELECT own_poster FROM show_meta WHERE library_id = ?1 AND series = ?2",
+                params![library, series],
+                |r| r.get(0),
+            ),
+            Subject::Film { item, .. }
+            | Subject::Episode { item, .. }
+            | Subject::Other { item, .. } => db.query_row(
+                "SELECT own_poster FROM item_meta WHERE item_id = ?1",
+                [item],
+                |r| r.get(0),
+            ),
+        }
+        .optional()?
+        .unwrap_or_default();
+        let kind = match &subject {
+            Subject::Film { .. } => Some(Kind::Movie),
+            Subject::Show { series, .. } if !series.starts_with("shoko:") => Some(Kind::Tv),
+            _ => None,
+        };
+        // Shoko's and TheTVDB's numbers mean nothing to TMDB.
+        let shoko = match target.item {
+            Some(item) => from_shoko(&db, item)?,
+            None => false,
+        };
+        let id = stored(&db, &subject)?
+            .tmdb_id
+            .filter(|id| *id > 0 && !shoko);
+        (kind, id, chosen)
+    };
+    let mut options = Vec::new();
+    if let (Some(kind), Some(id)) = (kind, id) {
+        options = client(&app)?.posters(kind, id).await?;
+        let mut offered = app.offered();
+        if offered.len() > 5000 {
+            offered.clear();
+        }
+        offered.extend(options.iter().cloned());
+    }
+    Ok(Json(PosterChoices { options, chosen }))
+}
+
+async fn pick_poster(
+    State(app): State<Shared>,
+    user: User,
+    _: Admin,
+    Query(target): Query<Target>,
+    Json(body): Json<PosterChoice>,
+) -> Reply<StatusCode> {
+    // Only one that was just offered.
+    if !app.offered().contains(&body.name) {
+        return Err(NOT_FOUND);
+    }
+    let db = app.db();
+    let subject = subject(&db, &user, &target)?;
+    pin(&db, &subject, &body.name)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// A picture of the administrator's own.
+async fn upload_poster(
+    State(app): State<Shared>,
+    user: User,
+    _: Admin,
+    Query(target): Query<Target>,
+    bytes: Bytes,
+) -> Reply<StatusCode> {
+    let extension = if bytes.starts_with(b"\x89PNG") {
+        "png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "jpg"
+    } else {
+        return Err(Failure(
+            StatusCode::BAD_REQUEST,
+            "choose a JPEG or PNG picture",
+        ));
+    };
+    let subject = subject(&app.db(), &user, &target)?;
+    let name = format!("own{}.{extension}", crate::auth::random_hex::<16>());
+    let saved = async {
+        tokio::fs::create_dir_all(&app.artwork_dir).await?;
+        tokio::fs::write(app.artwork_dir.join(&name), &bytes).await
+    };
+    saved.await.map_err(|e| {
+        eprintln!("cannot keep a poster: {e}");
+        Failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the picture could not be saved",
+        )
+    })?;
+    pin(&app.db(), &subject, &name)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Gives the choice back; updating the details then fetches the usual one.
+async fn automatic_poster(
+    State(app): State<Shared>,
+    user: User,
+    _: Admin,
+    Query(target): Query<Target>,
+) -> Reply<StatusCode> {
+    let db = app.db();
+    let subject = subject(&db, &user, &target)?;
+    unpin(&db, &subject)?;
     Ok(StatusCode::NO_CONTENT)
 }

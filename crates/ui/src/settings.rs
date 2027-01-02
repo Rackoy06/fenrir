@@ -316,6 +316,17 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
         status.restart();
         on_change.call(());
     };
+    let mut omdb = use_signal(String::new);
+    let save_omdb = move |key: String| async move {
+        match api().save_omdb_key(key).await {
+            Ok(()) => {
+                omdb.set(String::new());
+                notice.set("Saved".into());
+            }
+            Err(e) => notice.set(format!("Not saved: {e}")),
+        }
+        status.restart();
+    };
     let mut tvdb = use_signal(String::new);
     let mut pin = use_signal(String::new);
     let save_tvdb = move |key: String, pin_given: String| async move {
@@ -373,6 +384,39 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
             if let Some(Ok(status)) = status() {
                 details {
                     summary {
+                        if status.omdb {
+                            "Rotten Tomatoes scores come from OMDb"
+                        } else {
+                            "Add Rotten Tomatoes scores"
+                        }
+                    }
+                    p { class: "hint",
+                        "IMDb ratings need nothing. For Rotten Tomatoes, get a free key at "
+                        a { href: "https://www.omdbapi.com/apikey.aspx", target: "_blank", rel: "noreferrer", "omdbapi.com" }
+                        ", click the link they email you, and paste the key here."
+                    }
+                    div { class: "row",
+                        input {
+                            class: "grow",
+                            r#type: "password",
+                            autocomplete: "off",
+                            "aria-label": "OMDb key",
+                            placeholder: "OMDb API key",
+                            value: "{omdb}",
+                            oninput: move |e| omdb.set(e.value()),
+                        }
+                        button {
+                            disabled: omdb().trim().is_empty(),
+                            onclick: move |_| save_omdb(omdb()),
+                            "Save"
+                        }
+                        if status.omdb {
+                            button { onclick: move |_| save_omdb(String::new()), "Remove my key" }
+                        }
+                    }
+                }
+                details {
+                    summary {
                         if status.tvdb {
                             "Shows TMDB does not have come from TheTVDB"
                         } else {
@@ -424,6 +468,7 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
             if status().is_some_and(|s| s.is_ok_and(|s| s.tvdb)) {
                 crate::credit::Tvdb {}
             }
+            crate::credit::Imdb {}
         }
     }
 }

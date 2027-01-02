@@ -35,6 +35,8 @@ struct Played {
     size: i64,
     watched: bool,
     position_ms: i64,
+    /// How long the other server says it is; 0 if not said.
+    duration_ms: i64,
     /// When it was last played; 0 if not said.
     at_ms: i64,
 }
@@ -54,6 +56,33 @@ impl Played {
                 None => self.title.clone(),
             },
         }
+    }
+}
+
+/// A resume place without a length can only say "Resume". Places brought over
+/// have none, so each file is read for it and the bar can show straight away.
+pub async fn fill_lengths(app: &Shared) {
+    let wanted: Vec<(i64, i64)> = {
+        let db = app.db();
+        db.prepare(
+            "SELECT r.edition_id, MIN(e.item_id) FROM resume r
+             JOIN edition_items e ON e.edition_id = r.edition_id
+             WHERE r.duration_ms = 0 AND r.position_ms > 0 GROUP BY r.edition_id",
+        )
+        .and_then(|mut q| q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default()
+    };
+    for (edition, item) in wanted {
+        let Ok(path) = crate::api::file_of(app, item).await else {
+            continue;
+        };
+        let Some(probe) = app.probe(&path).await else {
+            continue;
+        };
+        let _ = app.db().execute(
+            "UPDATE resume SET duration_ms = ?2 WHERE edition_id = ?1 AND duration_ms = 0",
+            params![edition, probe.duration_ms],
+        );
     }
 }
 
@@ -196,6 +225,7 @@ fn plex_item(item: &Value) -> Played {
         // Part-way through again means it is being watched, not that it is done.
         watched: item["viewCount"].as_i64().unwrap_or(0) > 0 && position_ms == 0,
         position_ms,
+        duration_ms: item["duration"].as_i64().unwrap_or(0).max(0),
         at_ms: item["lastViewedAt"].as_i64().unwrap_or(0) * 1000,
     }
 }
@@ -261,6 +291,7 @@ fn jellyfin_item(item: &Value) -> Played {
         size: source["Size"].as_i64().unwrap_or(0),
         watched: data["Played"].as_bool().unwrap_or(false) && position_ms == 0,
         position_ms,
+        duration_ms: item["RunTimeTicks"].as_i64().unwrap_or(0).max(0) / 10_000,
         at_ms: data["LastPlayedDate"].as_str().map_or(0, date_ms),
     }
 }
@@ -491,12 +522,14 @@ fn bring(
         };
         db.execute(
             "INSERT INTO resume (user_id, edition_id, position_ms, updated_at, duration_ms)
-             SELECT ?1, edition_id, ?3, ?4, 0 FROM edition_items e WHERE item_id = ?2
+             SELECT ?1, edition_id, ?3, ?4, ?5 FROM edition_items e WHERE item_id = ?2
                  AND (SELECT COUNT(*) FROM edition_items o
                       WHERE o.edition_id = e.edition_id) = 1
              ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms,
-                 updated_at = excluded.updated_at",
-            params![user, item, position, played.at_ms],
+                 updated_at = excluded.updated_at,
+                 duration_ms = CASE WHEN excluded.duration_ms > 0
+                     THEN excluded.duration_ms ELSE duration_ms END",
+            params![user, item, position, played.at_ms, played.duration_ms],
         )?;
     }
     Ok(())
@@ -520,45 +553,53 @@ async fn import(
         ImportSource::Plex => from_plex(&other).await?,
         ImportSource::Jellyfin => from_jellyfin(&other, &request.user).await?,
     };
-    let mut db = app.db();
-    let tx = db.transaction()?;
-    // Reading takes a while, and an account's number can pass to another.
-    if name(&tx)?.as_deref() != Some(receiving.as_str()) {
-        return Err(NOT_FOUND);
-    }
-    let index = index(&tx, user)?;
-    let mut report = ImportReport {
-        found: played.len() as i64,
-        applied: request.apply,
-        ..ImportReport::default()
-    };
-    // The same item can be listed twice; the latest word on it counts.
-    let mut matched: HashMap<i64, &Played> = HashMap::new();
-    for one in &played {
-        let Some(item) = index.find(one) else {
-            report.unmatched += 1;
-            if report.missing.len() < NAMED {
-                report.missing.push(one.described());
-            }
-            continue;
+    // The database is let go of before the files are read.
+    let report = {
+        let mut db = app.db();
+        let tx = db.transaction()?;
+        // Reading takes a while, and an account's number can pass to another.
+        if name(&tx)?.as_deref() != Some(receiving.as_str()) {
+            return Err(NOT_FOUND);
+        }
+        let index = index(&tx, user)?;
+        let mut report = ImportReport {
+            found: played.len() as i64,
+            applied: request.apply,
+            ..ImportReport::default()
         };
-        let kept = matched.entry(item).or_insert(one);
-        if one.at_ms > kept.at_ms {
-            *kept = one;
+        // The same item can be listed twice; the latest word on it counts.
+        let mut matched: HashMap<i64, &Played> = HashMap::new();
+        for one in &played {
+            let Some(item) = index.find(one) else {
+                report.unmatched += 1;
+                if report.missing.len() < NAMED {
+                    report.missing.push(one.described());
+                }
+                continue;
+            };
+            let kept = matched.entry(item).or_insert(one);
+            if one.at_ms > kept.at_ms {
+                *kept = one;
+            }
         }
+        for (item, one) in matched {
+            let what = change(&tx, user, item, one)?;
+            match what {
+                Change::Watched => report.watched += 1,
+                Change::Position => report.positions += 1,
+                Change::Nothing => report.unchanged += 1,
+            }
+            if request.apply {
+                bring(&tx, user, item, one, what)?;
+            }
+        }
+        tx.commit()?;
+        report
+    };
+    // Before answering, so the bars are there when the posters are next seen.
+    if request.apply {
+        fill_lengths(&app).await;
     }
-    for (item, one) in matched {
-        let what = change(&tx, user, item, one)?;
-        match what {
-            Change::Watched => report.watched += 1,
-            Change::Position => report.positions += 1,
-            Change::Nothing => report.unchanged += 1,
-        }
-        if request.apply {
-            bring(&tx, user, item, one, what)?;
-        }
-    }
-    tx.commit()?;
     Ok(Json(report))
 }
 

@@ -23,6 +23,8 @@ fn server() -> Server {
         key: None,
         tvdb: Default::default(),
         filler: String::new(),
+        imdb: String::new(),
+        omdb: String::new(),
     })
 }
 
@@ -873,7 +875,7 @@ async fn other_servers() -> String {
             "/library/sections/1/all" => json!({"MediaContainer": {"Metadata": [
                 {"title": "Seen", "viewCount": 2, "lastViewedAt": 1700000000,
                  "Media": [{"Part": [{"file": "/plex/films/Seen Film (1999).mkv", "size": 4}]}]},
-                {"title": "Half", "viewOffset": 90000, "lastViewedAt": 1700000100,
+                {"title": "Half", "viewOffset": 90000, "duration": 600000, "lastViewedAt": 1700000100,
                  "Media": [{"Part": [{"file": "/plex/films/Half Film (2001).mkv", "size": 4}]}]},
                 {"title": "Gone", "viewCount": 1, "year": 1980,
                  "Media": [{"Part": [{"file": "/plex/films/Gone.mkv", "size": 9}]}]},
@@ -940,6 +942,8 @@ async fn watch_history_is_brought_over_without_undoing_anything() {
     };
     assert_eq!(of("Seen")["watched"], true);
     assert_eq!(of("Half")["position_ms"], 90000);
+    // The length comes too, so a bar can be drawn straight away.
+    assert_eq!(of("Half")["duration_ms"], 600000);
     // A second time there is nothing new.
     let (_, again) = import(ask("plex", "secret", true)).await;
     assert_eq!(again["unchanged"], 2, "{again}");
@@ -1090,7 +1094,11 @@ async fn fake_tmdb() -> String {
             })
             .into_response();
         }
-        let image = path.starts_with("/w500/") || path.starts_with("/banners/");
+        // IMDb's files and OMDb are not asked with TMDB's key either.
+        let image = path.starts_with("/w500/")
+            || path.starts_with("/banners/")
+            || path.starts_with("/imdb/")
+            || path == "/omdb";
         if !image && q.get("api_key").map(String::as_str) != Some("test-key") {
             return StatusCode::UNAUTHORIZED.into_response();
         }
@@ -1111,12 +1119,17 @@ async fn fake_tmdb() -> String {
             "/search/movie" if wanted == Some("The Matrix Reloaded") => {
                 json!({"results": [film(2, "The Matrix Reloaded")]})
             }
-            "/movie/1" => film(1, "The Matrix"),
+            "/movie/1" => {
+                let mut matrix = film(1, "The Matrix");
+                matrix["imdb_id"] = json!("tt0133093");
+                matrix
+            }
             "/movie/2" => film(2, "The Matrix Reloaded"),
             "/search/tv" if wanted == Some("Show") => {
                 json!({"results": [{"id": 7, "name": "The Show", "overview": "A show."}]})
             }
             "/tv/7" => json!({"id": 7, "name": "The Show", "overview": "A show.",
+                "external_ids": {"imdb_id": "tt0000007"},
                 "aggregate_credits": {"cast": [
                     {"name": "Ann", "roles": [{"character": "Hero"}]}]}}),
             "/tv/7/season/1" => json!({"episodes": [
@@ -1127,6 +1140,23 @@ async fn fake_tmdb() -> String {
                 return "poster".into_response();
             }
             "/configuration" => json!({}),
+            "/movie/1/images" => json!({"posters": [{"file_path": "/other.jpg"}]}),
+            "/imdb/title.ratings.tsv.gz" => {
+                return gzipped(
+                    "tconst\taverageRating\tnumVotes\ntt0133093\t8.7\t9\ntt0000071\t7.5\t9\n",
+                )
+                .into_response();
+            }
+            "/imdb/title.episode.tsv.gz" => {
+                return gzipped(
+                    "tconst\tparentTconst\tseasonNumber\tepisodeNumber\ntt0000071\ttt0000007\t1\t1\n",
+                )
+                .into_response();
+            }
+            "/omdb" if q.get("apikey").map(String::as_str) == Some("goodkey") => {
+                json!({"Ratings": [{"Source": "Rotten Tomatoes", "Value": "83%"}]})
+            }
+            "/omdb" => return StatusCode::UNAUTHORIZED.into_response(),
             _ => json!({"results": []}),
         };
         axum::Json(reply).into_response()
@@ -1147,6 +1177,8 @@ async fn with_metadata() -> Server {
             pin: None,
         },
         filler: format!("{address}/afl"),
+        imdb: format!("{address}/imdb"),
+        omdb: format!("{address}/omdb"),
         api: address.clone(),
         images: address,
         key: Some("test-key".into()),
@@ -1751,4 +1783,77 @@ async fn family_accounts_see_only_what_they_are_given() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     let (status, _) = s.call("GET", "/api/items", &sam, Value::Null).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
+}
+
+fn gzipped(text: &str) -> Vec<u8> {
+    use std::io::Write;
+    let mut out = flate2::write::GzEncoder::new(Vec::new(), Default::default());
+    out.write_all(text.as_bytes()).unwrap();
+    out.finish().unwrap()
+}
+
+#[tokio::test]
+async fn ratings_say_whose_they_are() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("The.Matrix.1999.mkv", b"one");
+    s.fetched(&token, "movies").await;
+    let target = format!("item={}", s.items(&token).await[0]["id"]);
+
+    // Without IMDb's file yet, the source's own rating says it is TMDB's.
+    assert_eq!(s.details(&token, &target).await["rated_by"], "TMDB");
+    crate::ratings::update(&s.app).await;
+    let details = s.details(&token, &target).await;
+    assert_eq!(details["imdb"], 8.7);
+    assert_eq!(details["tomatoes"], Value::Null);
+
+    let url = "/api/metadata/omdb";
+    let (status, _) = s.call("PUT", url, &token, json!({"key": "wrong"})).await;
+    assert_eq!(status, StatusCode::BAD_GATEWAY);
+    let (status, _) = s.call("PUT", url, &token, json!({"key": "goodkey"})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    crate::ratings::update(&s.app).await;
+    assert_eq!(s.details(&token, &target).await["tomatoes"], 83);
+
+    let (status, _) = s.call("PUT", url, &token, json!({"key": ""})).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(s.details(&token, &target).await["tomatoes"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_chosen_poster_survives_a_refresh() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("The.Matrix.1999.mkv", b"one");
+    s.fetched(&token, "movies").await;
+    let item = s.items(&token).await[0]["id"].as_i64().unwrap();
+    let url = format!("/api/posters?item={item}");
+
+    // Only one that was offered can be picked.
+    let (status, _) = s
+        .call("PUT", &url, &token, json!({"name": "other.jpg"}))
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, choices) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!(choices["options"], json!(["other.jpg"]));
+    let (status, _) = s
+        .call("PUT", &url, &token, json!({"name": "other.jpg"}))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    let refresh = format!("/api/details/refresh?item={item}");
+    let (status, _) = s.call("POST", &refresh, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(s.items(&token).await[0]["poster"], "other.jpg");
+
+    // Handing the choice back gets TMDB's usual one again.
+    s.call("DELETE", &url, &token, Value::Null).await;
+    s.call("POST", &refresh, &token, Value::Null).await;
+    assert_eq!(s.items(&token).await[0]["poster"], "film.jpg");
+
+    // Something that is not a picture is refused.
+    let (status, _) = s
+        .call("POST", &url, &token, json!({"not": "a picture"}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

@@ -11,6 +11,7 @@ mod import;
 mod metadata;
 mod play;
 mod playlists;
+mod ratings;
 mod scan;
 mod segments;
 mod shoko;
@@ -58,6 +59,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     tokio::spawn(api::scan_on_schedule(app.clone()));
     tokio::spawn(watch::run(app.clone(), watch::QUIET));
     filler::keep_current(&app);
+    ratings::keep_current(&app);
+    // Places brought over before their lengths were kept.
+    let lengths = app.clone();
+    tokio::spawn(async move { import::fill_lengths(&lengths).await });
     let copying = app.clone();
     tokio::spawn(async move {
         loop {

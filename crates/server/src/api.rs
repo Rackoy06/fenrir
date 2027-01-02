@@ -56,6 +56,8 @@ pub struct App {
     /// Fonts are quick to take out, and must not queue behind subtitles.
     pub(crate) font_extractors: tokio::sync::Semaphore,
     probes: Mutex<HashMap<(PathBuf, u64, std::time::SystemTime), play::Probe>>,
+    /// Posters offered to choose between, which may be shown before one is.
+    offered: Mutex<std::collections::HashSet<String>>,
     /// Why the last metadata fetch stopped short, for Settings.
     pub(crate) problem: Mutex<Option<String>>,
     /// One fetch at a time per library; libraries do not wait for each other.
@@ -96,6 +98,7 @@ impl App {
             font_extractors: tokio::sync::Semaphore::new(2),
             probes: Default::default(),
             fetching: Default::default(),
+            offered: Default::default(),
             problem: Default::default(),
             tmdb,
             artwork_dir,
@@ -230,6 +233,10 @@ impl App {
         if let Some(at) = busy.iter().position(|id| *id == library) {
             busy.swap_remove(at);
         }
+    }
+
+    pub(crate) fn offered(&self) -> MutexGuard<'_, std::collections::HashSet<String>> {
+        self.offered.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub(crate) fn playing(&self) -> MutexGuard<'_, HashMap<String, crate::dashboard::Playing>> {
@@ -393,6 +400,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .merge(subtitles::routes())
         .merge(appearance::routes())
         .merge(metadata::routes())
+        .merge(crate::ratings::routes())
         .merge(shoko::routes())
         .merge(crate::accounts::routes())
         .merge(crate::dashboard::routes())

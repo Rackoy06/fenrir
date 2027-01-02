@@ -20,6 +20,7 @@ pub enum Action {
     Watched,
     Unwatched,
     Edit,
+    Poster,
     Refresh,
     Match,
     /// Set where the intro and credits are.
@@ -275,7 +276,10 @@ pub fn Info(
     let position_ms = found.position_ms;
     let show_name = found.show.clone();
     let genres = found.genres.join(", ");
-    let mut entries = vec![(Action::Edit, "Edit details")];
+    let mut entries = vec![
+        (Action::Edit, "Edit details"),
+        (Action::Poster, "Change poster"),
+    ];
     if found.kind != "other" {
         entries.push((Action::Refresh, "Update details"));
     }
@@ -325,8 +329,24 @@ pub fn Info(
                         }
                     }
                     if let Some(year) = found.year { span { "{year}" } }
-                    if let Some(rating) = found.rating {
-                        span { "aria-label": "Rating", "★ {rating:.1}" }
+                    if let Some(imdb) = found.imdb {
+                        span { class: "score",
+                            b { class: "imdb", "IMDb" }
+                            "{imdb:.1}"
+                        }
+                    }
+                    if let Some(tomatoes) = found.tomatoes {
+                        span { class: "score",
+                            b { class: "tomatoes", "Rotten Tomatoes" }
+                            "{tomatoes}%"
+                        }
+                    }
+                    // Only where neither of those is known.
+                    if let (None, None, Some(rating)) = (found.imdb, found.tomatoes, found.rating) {
+                        span { class: "score",
+                            b { "{found.rated_by}" }
+                            "{rating:.1}"
+                        }
                     }
                     if !genres.is_empty() { span { "{genres}" } }
                 }
@@ -404,6 +424,14 @@ pub fn Info(
                         on_save: move |edit| async move {
                             done(api().edit_details(&target(), &edit).await);
                         },
+                        on_cancel: move |_| panel.set(None),
+                    }
+                }
+                if panel() == Some(Action::Poster) {
+                    PosterPicker {
+                        api: api(),
+                        target: target(),
+                        on_done: move |result: Result<(), String>| async move { done(result) },
                         on_cancel: move |_| panel.set(None),
                     }
                 }
@@ -806,6 +834,77 @@ fn Matcher(
                         }
                     }
                 },
+            }
+        }
+    }
+}
+
+/// Another of TMDB's posters, or a picture of one's own.
+#[component]
+fn PosterPicker(
+    api: Api,
+    target: Target,
+    on_done: EventHandler<Result<(), String>>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let api = use_signal(|| api);
+    let target = use_signal(|| target);
+    let choices = use_resource(move || async move { api().posters(&target()).await });
+    let found = match &*choices.read() {
+        Some(Ok(found)) => found.clone(),
+        Some(Err(e)) => return rsx! { p { class: "error", "{e}" } },
+        None => return rsx! { p { "Looking for posters…" } },
+    };
+    rsx! {
+        div { class: "posters",
+            div { class: "row",
+                label { class: "upload",
+                    "Upload your own (JPEG or PNG)"
+                    input {
+                        r#type: "file",
+                        accept: "image/png,image/jpeg",
+                        onchange: move |e| async move {
+                            let Some(file) = e.files().into_iter().next() else { return };
+                            let result = match file.read_bytes().await {
+                                Ok(bytes) => api().upload_poster(&target(), bytes.to_vec()).await,
+                                Err(_) => Err("that file could not be read".into()),
+                            };
+                            on_done.call(result);
+                        },
+                    }
+                }
+                // Pressed while Fenrir is choosing; pressing it hands the choice back.
+                button {
+                    "aria-pressed": "{!found.chosen}",
+                    onclick: move |_| async move {
+                        if !found.chosen {
+                            return on_cancel.call(());
+                        }
+                        let mut result = api().automatic_poster(&target()).await;
+                        if result.is_ok() {
+                            result = api().refresh_details(&target()).await;
+                        }
+                        on_done.call(result);
+                    },
+                    "Automatic"
+                }
+                button { class: "quiet", onclick: move |_| on_cancel.call(()), "Cancel" }
+            }
+            div { class: "choices",
+                for (number, name) in found.options.into_iter().enumerate() {
+                    button {
+                        key: "{name}",
+                        "aria-label": "Use poster {number + 1}",
+                        onclick: {
+                            let name = name.clone();
+                            move |_| {
+                                let name = name.clone();
+                                async move { on_done.call(api().pick_poster(&target(), name).await) }
+                            }
+                        },
+                        img { src: api().artwork(&name), alt: "", loading: "lazy" }
+                    }
+                }
             }
         }
     }

@@ -221,8 +221,16 @@ pub struct Details {
     pub matched: bool,
     /// A sensible search for "Change match".
     pub query: String,
-    /// Out of ten.
+    /// Out of ten, from whoever `rated_by` names.
     pub rating: Option<f64>,
+    #[serde(default)]
+    pub rated_by: String,
+    /// IMDb's, out of ten.
+    #[serde(default)]
+    pub imdb: Option<f64>,
+    /// Rotten Tomatoes', out of a hundred.
+    #[serde(default)]
+    pub tomatoes: Option<i64>,
     /// An episode lists its show's cast.
     pub cast: Vec<Person>,
     /// This user's place in it; zero for a show.
@@ -387,6 +395,9 @@ pub struct MatchChoice {
 pub struct KeyStatus {
     pub built_in: bool,
     pub own: bool,
+    /// Whether there is an OMDb key, for Rotten Tomatoes.
+    #[serde(default)]
+    pub omdb: bool,
     /// Whether shows TMDB lacks can be looked for on TheTVDB, and with whose key.
     #[serde(default)]
     pub tvdb: bool,
@@ -673,4 +684,17 @@ pub struct PlaylistEdit {
     /// An item to move one place earlier.
     #[serde(default)]
     pub raise: Option<i64>,
+}
+
+/// The posters a film or show could have.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PosterChoices {
+    pub options: Vec<String>,
+    /// Whether one has been picked by hand.
+    pub chosen: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PosterChoice {
+    pub name: String,
 }

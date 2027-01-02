@@ -35,7 +35,7 @@ const film = (id, title) => ({
   belongs_to_collection: { name: "Moon Collection", poster_path: "/moon.png" },
   recommendations: { results: [{ id: 43 - id }] },
 });
-const moons = { "Moon One": film(21, "Moon One"), "Moon Two": film(22, "Moon Two") };
+const moons = { "Moon One": { ...film(21, "Moon One"), imdb_id: "tt0000021" }, "Moon Two": film(22, "Moon Two") };
 
 // Shoko, under /shoko: one group of two series.
 const series = (id, name, date) => ({
@@ -84,10 +84,32 @@ http
       response.writeHead(200, { "content-type": "text/html" }).end("");
       return;
     }
+    // IMDb's files and OMDb.
+    if (url.pathname.startsWith("/imdb/")) {
+      const rows = url.pathname.endsWith("ratings.tsv.gz") ? "tconst\taverageRating\tnumVotes\ntt0000021\t8.1\t9\n" : "";
+      response.writeHead(200).end(require("zlib").gzipSync(rows));
+      return;
+    }
+    if (url.pathname.startsWith("/omdb")) {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end(JSON.stringify({ Ratings: [{ Source: "Rotten Tomatoes", Value: "91%" }] }));
+      return;
+    }
     // TheTVDB, which here knows nothing beyond how to be signed in to.
     if (url.pathname.startsWith("/tvdb/")) {
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify(url.pathname === "/tvdb/login" ? { data: { token: "test" } } : { data: [] }));
+      return;
+    }
+    // A second Plex, where the same film was left part-way since.
+    if (url.pathname.startsWith("/plex2/")) {
+      response.setHeader("content-type", "application/json");
+      const part = { title: "Colour Bars", viewOffset: 2000, duration: 10000, lastViewedAt: 4000000000, Media: [{ Part: [{ file: "/films/Colour Bars.webm", size: 1 }] }] };
+      const replies = {
+        "/plex2/library/sections": { MediaContainer: { Directory: [{ key: "1", type: "movie" }] } },
+        "/plex2/library/sections/1/all": { MediaContainer: { Metadata: [part] } },
+      };
+      response.end(JSON.stringify(replies[url.pathname] ?? {}));
       return;
     }
     // Plex, with one film seen, for bringing history over.
@@ -117,6 +139,7 @@ http
       "/3/movie/21": moons["Moon One"],
       "/3/movie/22": moons["Moon Two"],
       "/3/configuration": {},
+      "/3/movie/21/images": { posters: [{ file_path: "/moonalt.png" }] },
       "/3/search/tv": { results: url.searchParams.get("query") === "Aurora Test" ? [show] : [] },
       "/3/tv/7": show,
       "/3/tv/7/season/1": { episodes },
