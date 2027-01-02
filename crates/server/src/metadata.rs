@@ -773,7 +773,16 @@ async fn details(
             .collect::<Result<_, _>>()?,
         _ => Vec::new(),
     };
-    let (imdb, tomatoes) = crate::ratings::of(&db, &stored.imdb)?;
+    let (mut imdb, mut tomatoes) = crate::ratings::of(&db, &stored.imdb)?;
+    // What this viewer has turned off. Hiding a named rating must not bring
+    // the stand-in rating out in its place.
+    let (no_imdb, no_tomatoes, no_other) = crate::api::hidden_ratings(&db, user.id)?;
+    let named = imdb.is_some() || tomatoes.is_some();
+    imdb = imdb.filter(|_| !no_imdb);
+    tomatoes = tomatoes.filter(|_| !no_tomatoes);
+    if no_other || (named && imdb.is_none() && tomatoes.is_none()) {
+        stored.rating = None;
+    }
     // Whose the other rating is.
     let anidb = shoko
         || match target.item {

@@ -19,6 +19,9 @@ Free and open source.
 
 ## Credits
 
+- Information courtesy of IMDb (https://www.imdb.com). Used with permission.
+- Rotten Tomatoes scores, when a key is added, come from
+  [OMDb](https://www.omdbapi.com).
 - This product uses the TMDB API but is not endorsed or certified by
   [TMDB](https://www.themoviedb.org/).
 - Metadata provided by [TheTVDB](https://thetvdb.com). Please consider adding

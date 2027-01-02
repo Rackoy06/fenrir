@@ -184,6 +184,19 @@ async function films(page) {
   await score("IMDb").getByText("8.1").waitFor();
   await score("Rotten Tomatoes").getByText("91%").waitFor();
   ok("ratings: IMDb and Rotten Tomatoes are named", true);
+  await page.screenshot({ path: `${shots}/web-ratings.png` });
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("group", { name: "Ratings shown" }).getByRole("button", { name: "IMDb" }).click();
+  await page.waitForTimeout(500);
+  await goTo(page, "Movies");
+  await page.locator(".tile", { hasText: "Moon One" }).locator("strong").click();
+  await score("Rotten Tomatoes").waitFor();
+  ok("ratings: one can be hidden", (await score("IMDb").count()) === 0);
+  await page.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("group", { name: "Ratings shown" }).getByRole("button", { name: "IMDb" }).click();
+  await page.waitForTimeout(500);
+  await goTo(page, "Movies");
+  await page.locator(".tile", { hasText: "Moon One" }).locator("strong").click();
   // Another poster from the list, then one of our own.
   const art = () => page.locator(".info .art").getAttribute("src");
   const change = async () => {
@@ -232,6 +245,9 @@ async function shoko(page) {
   const seasons = await page.locator(".shelf-head h3").allTextContents();
   ok("shoko: a group is one show with a season per series", seasons.join() === "Comet,Comet II");
   await page.screenshot({ path: `${shots}/web-shoko-show.png` });
+  await page.getByRole("group", { name: "Jump to season" }).getByRole("button", { name: "Comet II" }).click();
+  await page.waitForFunction(() => document.activeElement?.matches(".tile") && document.activeElement.textContent.includes("Orbit"));
+  ok("series: a season can be jumped to", true);
   // An episode's page leads back to its season, and to its show.
   const orbit = page.locator(".tile", { hasText: "Orbit" });
   const link = (name) => page.locator(".meta").getByRole("button", { name, exact: true }).click();

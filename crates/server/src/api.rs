@@ -1401,27 +1401,48 @@ async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesC
     Ok(Json(rows))
 }
 
+/// The ratings this viewer has turned off: IMDb's, Rotten Tomatoes', others.
+pub(crate) fn hidden_ratings(db: &Connection, user: i64) -> rusqlite::Result<(bool, bool, bool)> {
+    let found = preferences_of(db, user, |_| Skip::Ask)?;
+    Ok((
+        found.hide_imdb,
+        found.hide_tomatoes,
+        found.hide_other_ratings,
+    ))
+}
+
 async fn preferences(State(app): State<Shared>, user: User) -> Reply<Json<Preferences>> {
     let skip = |text: String| match text.as_str() {
         "never" => Skip::Never,
         "automatic" => Skip::Automatic,
         _ => Skip::Ask,
     };
-    let stored = app
-        .db()
+    Ok(Json(preferences_of(&app.db(), user.id, skip)?))
+}
+
+fn preferences_of(
+    db: &Connection,
+    user: i64,
+    skip: impl Fn(String) -> Skip,
+) -> rusqlite::Result<Preferences> {
+    let stored = db
         .query_row(
-            "SELECT hide_filler, skip_intro, skip_credits FROM user_prefs WHERE user_id = ?1",
-            [user.id],
+            "SELECT hide_filler, skip_intro, skip_credits, hide_imdb, hide_tomatoes,
+               hide_other_ratings FROM user_prefs WHERE user_id = ?1",
+            [user],
             |r| {
                 Ok(Preferences {
                     hide_filler: r.get(0)?,
                     skip_intro: skip(r.get(1)?),
                     skip_credits: skip(r.get(2)?),
+                    hide_imdb: r.get(3)?,
+                    hide_tomatoes: r.get(4)?,
+                    hide_other_ratings: r.get(5)?,
                 })
             },
         )
         .optional()?;
-    Ok(Json(stored.unwrap_or_default()))
+    Ok(stored.unwrap_or_default())
 }
 
 async fn save_preferences(
@@ -1435,15 +1456,21 @@ async fn save_preferences(
         Skip::Automatic => "automatic",
     };
     app.db().execute(
-        "INSERT INTO user_prefs (user_id, hide_filler, skip_intro, skip_credits)
-         VALUES (?1, ?2, ?3, ?4)
+        "INSERT INTO user_prefs (user_id, hide_filler, skip_intro, skip_credits, hide_imdb,
+             hide_tomatoes, hide_other_ratings)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
          ON CONFLICT DO UPDATE SET hide_filler = excluded.hide_filler,
-             skip_intro = excluded.skip_intro, skip_credits = excluded.skip_credits",
+             skip_intro = excluded.skip_intro, skip_credits = excluded.skip_credits,
+             hide_imdb = excluded.hide_imdb, hide_tomatoes = excluded.hide_tomatoes,
+             hide_other_ratings = excluded.hide_other_ratings",
         params![
             user.id,
             body.hide_filler,
             skip(body.skip_intro),
-            skip(body.skip_credits)
+            skip(body.skip_credits),
+            body.hide_imdb,
+            body.hide_tomatoes,
+            body.hide_other_ratings
         ],
     )?;
     if body.hide_filler {

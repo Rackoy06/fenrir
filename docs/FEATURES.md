@@ -37,6 +37,9 @@ in its target setting. Anything not listed is not started.
 | Recommended on film and show pages, from your own library | Verified (API and end-to-end for films) |
 | Play in the middle of a poster and a "⋮" menu on hover; touch and TV open the page instead | Verified in Chromium; not on a real phone or TV |
 | F app icon for browser tab, home screen and Windows window | Icons served; not checked on a device |
+| IMDb ratings (from its published files) and Rotten Tomatoes (through OMDb with your own free key), named on each page, each able to be hidden per person | Tested against stand-ins; not yet against IMDb or OMDb |
+| Change a poster (from TMDB or your own picture), kept through refreshes, with Automatic to undo | Browser and API tested against a stand-in |
+| Expanded series view: a bar to jump to any season | Browser tested |
 | Own TMDB key in Settings | Verified (API tests) |
 | Sort by title or date added, unwatched-only filter | Verified (API and end-to-end tests) |
 | Per-user library access, admin-only management | Verified (API tests) |

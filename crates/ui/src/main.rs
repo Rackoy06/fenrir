@@ -11,6 +11,7 @@ mod icons;
 mod page;
 mod player;
 mod playlists;
+mod scores;
 mod seasons;
 mod select;
 mod session;

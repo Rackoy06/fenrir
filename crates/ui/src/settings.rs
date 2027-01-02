@@ -240,7 +240,7 @@ fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
                     r#type: "checkbox",
                     checked: hide,
                     onchange: move |e| async move {
-                        let wanted = Preferences { hide_filler: e.checked(), skip_intro: intro, skip_credits: credits };
+                        let wanted = Preferences { hide_filler: e.checked(), ..saved };
                         keep(wanted).await;
                         on_change.call(());
                     },
@@ -255,7 +255,7 @@ fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
                     label: "Intros and recaps",
                     value: intro,
                     on_pick: move |skip_intro| async move {
-                        keep(Preferences { hide_filler: hide, skip_intro, skip_credits: credits }).await;
+                        keep(Preferences { skip_intro, ..saved }).await;
                     },
                 }
             }
@@ -268,8 +268,19 @@ fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
                     label: "Credits",
                     value: credits,
                     on_pick: move |skip_credits| async move {
-                        keep(Preferences { hide_filler: hide, skip_intro: intro, skip_credits }).await;
+                        keep(Preferences { skip_credits, ..saved }).await;
                     },
+                }
+            }
+            div { class: "setting",
+                div {
+                    span { "Ratings shown" }
+                    small { "Only for you. Press one to hide or show it." }
+                }
+                div { class: "tabs", role: "group", "aria-label": "Ratings shown",
+                    button { r#type: "button", "aria-pressed": "{!saved.hide_imdb}", onclick: move |_| keep(Preferences { hide_imdb: !saved.hide_imdb, ..saved }), "IMDb" }
+                    button { r#type: "button", "aria-pressed": "{!saved.hide_tomatoes}", onclick: move |_| keep(Preferences { hide_tomatoes: !saved.hide_tomatoes, ..saved }), "Rotten Tomatoes" }
+                    button { r#type: "button", "aria-pressed": "{!saved.hide_other_ratings}", onclick: move |_| keep(Preferences { hide_other_ratings: !saved.hide_other_ratings, ..saved }), "Others" }
                 }
             }
         }

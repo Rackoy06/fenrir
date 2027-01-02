@@ -327,7 +327,7 @@ pub struct ShowName {
 }
 
 /// One viewer's own choices, kept by the server.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {
     /// Leave anime filler episodes out of what this viewer is shown.
     pub hide_filler: bool,
@@ -337,6 +337,13 @@ pub struct Preferences {
     /// What happens at the credits.
     #[serde(default)]
     pub skip_credits: Skip,
+    /// Ratings not to show: IMDb's, Rotten Tomatoes' and any other.
+    #[serde(default)]
+    pub hide_imdb: bool,
+    #[serde(default)]
+    pub hide_tomatoes: bool,
+    #[serde(default)]
+    pub hide_other_ratings: bool,
 }
 
 impl Segment {

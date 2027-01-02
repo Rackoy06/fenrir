@@ -288,6 +288,10 @@ ALTER TABLE show_meta ADD COLUMN imdb_id TEXT;
 -- A poster the administrator picked, which fetching leaves alone.
 ALTER TABLE item_meta ADD COLUMN own_poster INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE show_meta ADD COLUMN own_poster INTEGER NOT NULL DEFAULT 0;
+-- Ratings a viewer would rather not see.
+ALTER TABLE user_prefs ADD COLUMN hide_imdb INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_prefs ADD COLUMN hide_tomatoes INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE user_prefs ADD COLUMN hide_other_ratings INTEGER NOT NULL DEFAULT 0;
 CREATE TABLE scores (
     imdb_id TEXT PRIMARY KEY,
     imdb REAL,

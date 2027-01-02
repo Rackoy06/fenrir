@@ -330,21 +330,25 @@ pub fn Info(
                     }
                     if let Some(year) = found.year { span { "{year}" } }
                     if let Some(imdb) = found.imdb {
-                        span { class: "score",
-                            b { class: "imdb", "IMDb" }
+                        span { class: "score", title: "IMDb",
+                            crate::scores::Imdb {}
                             "{imdb:.1}"
                         }
                     }
                     if let Some(tomatoes) = found.tomatoes {
-                        span { class: "score",
-                            b { class: "tomatoes", "Rotten Tomatoes" }
+                        span { class: "score", title: "Rotten Tomatoes",
+                            crate::scores::Tomato { score: tomatoes }
                             "{tomatoes}%"
                         }
                     }
                     // Only where neither of those is known.
                     if let (None, None, Some(rating)) = (found.imdb, found.tomatoes, found.rating) {
                         span { class: "score",
-                            b { "{found.rated_by}" }
+                            if found.rated_by == "TMDB" {
+                                TmdbMark { api: api() }
+                            } else {
+                                b { "{found.rated_by}" }
+                            }
                             "{rating:.1}"
                         }
                     }
@@ -907,5 +911,15 @@ fn PosterPicker(
                 }
             }
         }
+    }
+}
+
+/// TMDB's logo, which it gives for crediting it, as in Settings.
+#[component]
+fn TmdbMark(api: Api) -> Element {
+    let server = api.server.trim_end_matches('/');
+    rsx! {
+        img { class: "mark-tmdb", src: "{server}/tmdb.svg", alt: "" }
+        span { class: "unseen", "TMDB " }
     }
 }

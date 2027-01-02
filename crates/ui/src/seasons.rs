@@ -40,7 +40,8 @@ fn glide(to: &str) {
              // moves the one being headed for, so aim again until it is there.
              for (let tries = 0; tries < 4 && !moved; tries++) {{
                  const to = document.querySelector('{to}');
-                 if (!to || (tries && Math.abs(to.getBoundingClientRect().top - 16) < 24)) return;
+                 const gap = to && parseFloat(getComputedStyle(to).scrollMarginTop);
+                 if (!to || (tries && Math.abs(to.getBoundingClientRect().top - gap) < 24)) return;
                  to.scrollIntoView({{ behavior: 'smooth' }});
                  await new Promise((r) => setTimeout(r, 700));
              }}
@@ -108,11 +109,28 @@ pub fn Seasons(
     }
 
     if !compact() {
+        let titles: Vec<String> = sections.iter().filter_map(|s| s.title.clone()).collect();
         return rsx! {
             div {
                 onmounted: move |_| {
                     document::eval(include_str!("ahead.js"));
                 },
+                // Stays at the top, so any season is one press away.
+                div { class: "jump", role: "group", "aria-label": "Jump to season",
+                    for (at, title) in titles.into_iter().enumerate() {
+                        button {
+                            key: "{at}",
+                            onclick: move |_| {
+                                glide(&format!("#season-{at}"));
+                                // A remote or keyboard carries on from there.
+                                document::eval(&format!(
+                                    "document.querySelector('#season-{at} .tile')?.focus({{ preventScroll: true }});"
+                                ));
+                            },
+                            "{title}"
+                        }
+                    }
+                }
                 Shelves { api: api(), sections, strips: false, wide: true, is_admin, nav, on_change }
             }
         };

@@ -46,6 +46,11 @@
 - Renaming a show's folder loses its match and edits.
 - Metadata is in English only. It is not re-fetched on a schedule, so ratings
   are as they were when fetched.
+- Uploaded posters are files in `/config/artwork`; database backups do not
+  include them. Season posters cannot be changed.
+- IMDb's episode file is large (about 50 MB) and is fetched again, at most
+  daily, when new episodes arrive. Rotten Tomatoes scores arrive at most 900 a
+  day, so a large library takes several days.
 - Posters are served without sign-in (their names are TMDB's public ones).
 - The TMDB key inside a published image can be extracted by anyone who has it.
 - Very long libraries are fetched whole, 500 at a time; no virtualised grid.
