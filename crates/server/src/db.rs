@@ -199,6 +199,10 @@ CREATE TABLE appearance (
     r#"
 CREATE INDEX item_meta_show ON item_meta (show);
 "#,
+    // How long a part-watched film is, for its progress bar.
+    r#"
+ALTER TABLE resume ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

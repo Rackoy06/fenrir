@@ -275,6 +275,7 @@ pub fn Player(
                 &Progress {
                     position_ms,
                     watched,
+                    duration_ms: (total * 1000.0) as i64,
                 },
             )
             .await;

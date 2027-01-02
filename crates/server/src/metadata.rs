@@ -1035,6 +1035,7 @@ async fn similar(
                     season: None,
                     episode: None,
                     season_title: None,
+                    duration_ms: 0,
                 },
                 id: r.get(9)?,
                 genres: split(r.get(10)?),

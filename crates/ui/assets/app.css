@@ -106,6 +106,8 @@ button.tile:focus-visible .poster, button.card:focus-visible .poster { outline: 
 .badge { position: absolute; z-index: 1; top: .45rem; right: .45rem; display: flex; align-items: center; justify-content: center; min-width: 1.6rem; height: 1.6rem; padding: 0 .45rem; border-radius: 1rem; background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: .85em; box-shadow: 0 1px 6px #0009; }
 /* Resume point reached: a short bar along the foot of the poster. */
 .started { position: absolute; z-index: 1; left: .5rem; bottom: .5rem; padding: .1rem .55rem; border-radius: 1rem; background: #000c; font-size: .8em; font-weight: 600; }
+.started.progress { right: 0; left: 0; bottom: 0; height: .35rem; padding: 0; border-radius: 0; background: #000a; }
+.started.progress span { display: block; height: 100%; background: var(--accent); }
 /* Pointing at a poster dims it and offers Play and the menu. */
 .over { position: absolute; top: 0; left: 0; width: 100%; aspect-ratio: 2 / 3; pointer-events: none; }
 .wide .over { aspect-ratio: 16 / 9; }

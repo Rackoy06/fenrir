@@ -282,7 +282,7 @@ pub fn Info(
                         button {
                             onclick: move |_| async move {
                                 let Some(id) = target().item else { return };
-                                let progress = Progress { position_ms: 0, watched: !watched };
+                                let progress = Progress { position_ms: 0, watched: !watched, duration_ms: 0 };
                                 done(api().save_progress(id, &progress).await);
                             },
                             Svg { icon: Icon::Check }
@@ -294,7 +294,7 @@ pub fn Info(
                         button {
                             onclick: move |_| async move {
                                 let Some(id) = target().item else { return };
-                                let progress = Progress { position_ms: 0, watched: false };
+                                let progress = Progress { position_ms: 0, watched: false, duration_ms: 0 };
                                 done(api().save_progress(id, &progress).await);
                             },
                             "Mark unwatched"

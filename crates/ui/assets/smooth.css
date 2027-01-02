@@ -1,0 +1,5 @@
+/* Smooth switching: whatever appears eases in. Without this file it is instant. */
+.home > section > *, .shelves > *, .grid > .cell, .settings > *, .info, .cast, .player, .sheet, .entries, .up-next { animation: appear .24s ease-out backwards; }
+@keyframes appear { from { opacity: 0; translate: 0 .5rem; } }
+.player, .entries { animation-name: fade; }
+@keyframes fade { from { opacity: 0; } }

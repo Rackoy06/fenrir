@@ -171,6 +171,32 @@ pub fn Settings(
             Metadata { api: api(), on_change }
         }
         crate::theme::Picker { api: api() }
+        Motion {}
+        }
+    }
+}
+
+/// Whether screens ease in when moving between them.
+#[derive(Clone, Copy)]
+pub struct Smooth(pub Signal<bool>);
+
+#[component]
+fn Motion() -> Element {
+    let Smooth(mut smooth) = use_context::<Smooth>();
+    rsx! {
+        h3 { "Movement" }
+        div { class: "panel",
+            label { class: "switch",
+                input {
+                    r#type: "checkbox",
+                    checked: smooth(),
+                    onchange: move |e| {
+                        crate::session::save_choice("smooth", &e.checked().to_string());
+                        smooth.set(e.checked());
+                    },
+                }
+                "Smooth switching"
+            }
         }
     }
 }

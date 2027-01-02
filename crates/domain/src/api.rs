@@ -163,6 +163,9 @@ pub struct Item {
     pub unwatched: i64,
     pub position_ms: i64,
     pub watched: bool,
+    /// Known once it has been played; with the position, how far in that is.
+    #[serde(default)]
+    pub duration_ms: i64,
     /// Artwork name, served from `/api/artwork/{name}`.
     #[serde(default)]
     pub poster: Option<String>,
@@ -326,6 +329,9 @@ pub struct Page<T> {
 pub struct Progress {
     pub position_ms: i64,
     pub watched: bool,
+    /// The length of the whole thing, where the player knows it.
+    #[serde(default)]
+    pub duration_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

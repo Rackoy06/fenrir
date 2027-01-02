@@ -142,6 +142,7 @@ fn Tile(
     let shown = item();
     let is_show = shown.episodes > 0;
     let title = shown.title.clone();
+    let done = (shown.position_ms * 100 / shown.duration_ms.max(1)).clamp(2, 100);
     // Under the title: which episode, or the year.
     let detail = match (shown.season, shown.episode) {
         (Some(season), Some(episode)) => Some(page::episode_label(season, episode)),
@@ -216,8 +217,15 @@ fn Tile(
                     } else if is_show || shown.watched {
                         span { class: "badge tick", role: "img", "aria-label": "Watched", Svg { icon: Icon::Check } }
                     }
+                    // How far in, once the length is known.
                     if !is_show && !shown.watched && shown.position_ms > 0 {
-                        span { class: "started", "Resume" }
+                        if shown.duration_ms > 0 {
+                            span { class: "started progress", role: "img", "aria-label": "{done}% watched",
+                                span { style: "width: {done}%" }
+                            }
+                        } else {
+                            span { class: "started", "Resume" }
+                        }
                     }
                 }
                 span { class: "caption",
@@ -240,6 +248,7 @@ fn Tile(
                                 let progress = Progress {
                                     position_ms: 0,
                                     watched: action == Action::Watched,
+                                    duration_ms: 0,
                                 };
                                 let _ = api().save_progress(item.id, &progress).await;
                                 on_change.call(());

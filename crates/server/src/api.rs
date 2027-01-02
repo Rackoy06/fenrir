@@ -1132,7 +1132,7 @@ async fn items(
         )
     };
     let sql = format!(
-        "SELECT i.id, i.library_id, {title}, {SHOW}, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0), {episodes}, {unwatched_count}, {details}
+        "SELECT i.id, i.library_id, {title}, {SHOW}, COALESCE(MAX(r.position_ms), 0), COALESCE(w.watched, 0), {episodes}, {unwatched_count}, {details}, COALESCE(MAX(r.duration_ms), 0)
          {from} GROUP BY {key} ORDER BY {order} LIMIT ?6 OFFSET ?7"
     );
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
@@ -1163,6 +1163,7 @@ async fn items(
                     season: r.get(10)?,
                     episode: r.get(11)?,
                     season_title: r.get(12)?,
+                    duration_ms: r.get(13)?,
                 })
             },
         )?
@@ -1198,7 +1199,8 @@ async fn continue_watching(State(app): State<Shared>, user: User) -> Reply<Json<
          SELECT i.id, i.library_id, COALESCE(s.title, m.title, i.title), {SHOW},
            COALESCE(s.poster, m.poster), COALESCE(s.year, m.year), m.season, m.episode,
            COALESCE(w.watched, 0), COALESCE(MAX(r.position_ms), 0),
-           MAX(COALESCE(w.updated_at, 0), COALESCE(MAX(r.updated_at), 0))
+           MAX(COALESCE(w.updated_at, 0), COALESCE(MAX(r.updated_at), 0)),
+           COALESCE(MAX(r.duration_ms), 0)
          {ITEMS} AND {VISIBLE} AND i.id IN (SELECT id FROM wanted)
          GROUP BY i.id
          ORDER BY i.library_id, {SHOW}, m.season IS NULL, m.season, m.episode,
@@ -1223,6 +1225,7 @@ async fn continue_watching(State(app): State<Shared>, user: User) -> Reply<Json<
                 episodes: 0,
                 unwatched: 0,
                 season_title: None,
+                duration_ms: r.get(11)?,
             };
             Ok((item, r.get(10)?))
         })?
@@ -1332,11 +1335,19 @@ async fn set_progress(
         params![user.id, id, body.watched, now_ms()],
     )?;
     tx.execute(
-        "INSERT INTO resume (user_id, edition_id, position_ms, updated_at)
-         SELECT ?1, edition_id, ?3, ?4 FROM edition_items WHERE item_id = ?2
+        "INSERT INTO resume (user_id, edition_id, position_ms, updated_at, duration_ms)
+         SELECT ?1, edition_id, ?3, ?4, ?5 FROM edition_items WHERE item_id = ?2
          ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms,
+             duration_ms = CASE WHEN excluded.duration_ms > 0
+                 THEN excluded.duration_ms ELSE duration_ms END,
              updated_at = excluded.updated_at",
-        params![user.id, id, body.position_ms, now_ms()],
+        params![
+            user.id,
+            id,
+            body.position_ms,
+            now_ms(),
+            body.duration_ms.max(0)
+        ],
     )?;
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)

@@ -111,6 +111,12 @@ fn app() -> Element {
     };
 
     let colours = theme::use_theme();
+    // Whether screens ease in or simply appear; kept on this device.
+    let smooth = use_context_provider(|| {
+        settings::Smooth(Signal::new(
+            session::load_choice("smooth").as_deref() == Some("true"),
+        ))
+    });
     // Signing in brings the account's colours.
     use_effect(move || {
         if let Some((api, _)) = session() {
@@ -121,6 +127,9 @@ fn app() -> Element {
     rsx! {
         style { {include_str!("../assets/app.css")} }
         style { {theme::css(&(colours.current)())} }
+        if (smooth.0)() {
+            style { {include_str!("../assets/smooth.css")} }
+        }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
             (Some((api, _)), Some(item)) => rsx! {
