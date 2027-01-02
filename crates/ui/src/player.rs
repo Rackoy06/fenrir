@@ -257,9 +257,15 @@ pub fn Player(
     let mut ended_ticks = use_signal(|| 0u32);
     let series = item.series.clone();
     let library = item.library_id;
+    // The next in a playlist comes before the next in the show.
+    let crate::playlists::Queue(queue) = use_context::<crate::playlists::Queue>();
     let following = use_resource(move || {
         let series = series.clone();
         async move {
+            let queued = queue.peek().clone();
+            if let Some(at) = queued.iter().position(|i| i.id == id) {
+                return queued.get(at + 1).cloned();
+            }
             let series = series?;
             api().following(library, &series, id).await.ok().flatten()
         }

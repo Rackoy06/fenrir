@@ -46,6 +46,7 @@ in its target setting. Anything not listed is not started.
 | Database backups: daily and on demand, download, restore at restart | Verified by API and browser tests; restore not yet tried in the container |
 | Bring watch history over from Plex or Jellyfin, with a preview first | Verified against stand-ins; not yet against a real Plex or Jellyfin |
 | New files picked up by watching library folders; "Recently added" rows on Home | Verified with a local folder; not yet inside the container on a NAS |
+| Private playlists: add from a page or a selection, reorder, play through | Verified by API and browser tests |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |
 | Direct file streaming with ranges and revocable tickets | Verified |
 | Per-user watched state, resume position, unwatched counts | Verified (API); UI verified for progress badge |

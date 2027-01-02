@@ -397,6 +397,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .merge(crate::accounts::routes())
         .merge(crate::dashboard::routes())
         .merge(crate::import::routes())
+        .merge(crate::playlists::routes())
         .merge(crate::segments::routes())
         .with_state(app);
     let router = match web_dir {
@@ -1117,6 +1118,8 @@ struct ItemQuery {
     search: Option<String>,
     /// Only the films of this collection, oldest first.
     collection: Option<String>,
+    /// Only what is in this playlist of the viewer's own, in its order.
+    playlist: Option<i64>,
 }
 
 async fn items(
@@ -1145,15 +1148,28 @@ async fn items(
         ELSE COALESCE(s.title, {SHOW}) END, i.title)";
     let named = NAME.replace("{SHOW}", SHOW);
     let name = format!("{named} COLLATE NOCASE");
+    // A number, so safe to write into the statement.
+    let listed = query.playlist.map_or_else(String::new, |id| {
+        format!(
+            " AND i.id IN (SELECT pi.item_id FROM playlist_items pi
+             JOIN playlists p ON p.id = pi.playlist_id
+             WHERE p.id = {id} AND p.user_id = ?1)"
+        )
+    });
     let from = format!(
         "{ITEMS} AND {VISIBLE} AND (?2 IS NULL OR i.library_id = ?2)
          AND (?3 IS NULL OR COALESCE(m.show, i.series) = ?3)
          AND (?4 IS NULL OR m.collection = ?4)
-         AND (?5 IS NULL OR instr(lower({named}), lower(?5)) > 0){unwatched}"
+         AND (?5 IS NULL OR instr(lower({named}), lower(?5)) > 0){unwatched}{listed}"
     );
     // Episodes follow their numbers; any without one come last.
     const EPISODE: &str = "m.season IS NULL, m.season, m.episode, i.title COLLATE NOCASE, i.id";
     let order = match query.sort.as_str() {
+        _ if query.playlist.is_some() => format!(
+            "(SELECT position FROM playlist_items
+             WHERE playlist_id = {} AND item_id = i.id)",
+            query.playlist.unwrap_or_default()
+        ),
         _ if query.collection.is_some() => "m.year, i.title COLLATE NOCASE, i.id".to_string(),
         "title_desc" => {
             format!("{name} DESC, m.season DESC, m.episode DESC, i.title COLLATE NOCASE DESC, i.id")

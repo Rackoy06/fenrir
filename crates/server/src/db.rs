@@ -267,6 +267,20 @@ CREATE TABLE unmarked (
     PRIMARY KEY (user_id, item_id)
 );
 "#,
+    // Playlists.
+    r#"
+CREATE TABLE playlists (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    name TEXT NOT NULL
+);
+CREATE TABLE playlist_items (
+    playlist_id INTEGER NOT NULL REFERENCES playlists ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    PRIMARY KEY (playlist_id, item_id)
+);
+"#,
 ];
 
 /// How many changes of layout this version knows.

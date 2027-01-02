@@ -95,7 +95,8 @@ pub fn Bar(api: Api, on_change: EventHandler<()>) -> Element {
     let api = use_signal(|| api);
     let mut failed = use_signal(|| false);
     let count = selection.picked.read().len();
-    let mark = move |watched: bool| async move {
+    let mut adding = use_signal(|| false);
+    let picked = move |watched: bool| {
         let mut marks = Marks {
             watched,
             ..Marks::default()
@@ -106,6 +107,10 @@ pub fn Bar(api: Api, on_change: EventHandler<()>) -> Element {
                 Pick::Show(name) => marks.shows.push(name.clone()),
             }
         }
+        marks
+    };
+    let mark = move |watched: bool| async move {
+        let marks = picked(watched);
         let done = api().mark(&marks).await;
         failed.set(done.is_err());
         if done.is_ok() {
@@ -119,7 +124,21 @@ pub fn Bar(api: Api, on_change: EventHandler<()>) -> Element {
             button { onclick: move |_| selection.all(), "Select all" }
             button { class: "primary", disabled: count == 0, onclick: move |_| mark(true), "Mark watched" }
             button { disabled: count == 0, onclick: move |_| mark(false), "Mark unwatched" }
+            button { disabled: count == 0, onclick: move |_| adding.toggle(), "Add to playlist" }
             button { class: "quiet", onclick: move |_| selection.end(), "Done" }
+            if adding() && count > 0 {
+                crate::playlists::AddTo {
+                    api: api(),
+                    what: picked(false),
+                    on_done: move |added| {
+                        adding.set(false);
+                        if added {
+                            selection.end();
+                            on_change.call(());
+                        }
+                    },
+                }
+            }
         }
     }
 }

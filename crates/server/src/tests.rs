@@ -975,6 +975,82 @@ async fn a_file_that_arrives_is_picked_up_without_a_scan() {
     assert_eq!(found, 2);
 }
 
+#[tokio::test]
+async fn playlists_keep_their_order_and_are_private() {
+    let s = server();
+    let token = s.admin().await;
+    for name in ["A.mkv", "B.mkv", "C.mkv"] {
+        s.write(name, name.as_bytes());
+    }
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let ids: Vec<i64> = s
+        .items(&token)
+        .await
+        .iter()
+        .map(|i| i["id"].as_i64().unwrap())
+        .collect();
+
+    let new = json!({"name": "Tonight", "add": {"items": [ids[2], ids[0]], "shows": [], "watched": false}});
+    let (status, _) = s.call("POST", "/api/playlists", &token, new).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, lists) = s.call("GET", "/api/playlists", &token, Value::Null).await;
+    let list = lists[0]["id"].as_i64().unwrap();
+    assert_eq!(lists[0]["count"], 2);
+
+    let inside = || async {
+        let url = format!("/api/items?playlist={list}");
+        let (_, page) = s.call("GET", &url, &token, Value::Null).await;
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_i64().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(inside().await, [ids[2], ids[0]]);
+    // Adding again leaves what is there where it is.
+    let more = json!({"items": [ids[0], ids[1]], "shows": [], "watched": false});
+    let url = format!("/api/playlists/{list}/items");
+    s.call("POST", &url, &token, more.clone()).await;
+    assert_eq!(inside().await, [ids[2], ids[0], ids[1]]);
+    let url_one = format!("/api/playlists/{list}");
+    s.call("PUT", &url_one, &token, json!({"raise": ids[1]}))
+        .await;
+    assert_eq!(inside().await, [ids[2], ids[1], ids[0]]);
+    s.call("PUT", &url_one, &token, json!({"remove": ids[2]}))
+        .await;
+    assert_eq!(inside().await, [ids[1], ids[0]]);
+
+    // Nobody else's to see or change.
+    let sam = json!({"username": "sam", "password": "correct horse", "library_ids": []});
+    s.call("POST", "/api/users", &token, sam).await;
+    let sign_in = json!({"username": "sam", "password": "correct horse"});
+    let (_, session) = s.call("POST", "/api/login", "", sign_in).await;
+    let sam = session["token"].as_str().unwrap();
+    let (_, theirs) = s.call("GET", "/api/playlists", sam, Value::Null).await;
+    assert_eq!(theirs, json!([]));
+    let (status, _) = s.call("POST", &url, sam, more).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = s.call("DELETE", &url_one, sam, Value::Null).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, page) = s
+        .call(
+            "GET",
+            &format!("/api/items?playlist={list}"),
+            sam,
+            Value::Null,
+        )
+        .await;
+    assert_eq!(page["total"], 0);
+
+    s.call("DELETE", &url_one, &token, Value::Null).await;
+    assert_eq!(
+        s.call("GET", "/api/playlists", &token, Value::Null).await.1,
+        json!([])
+    );
+}
+
 /// Stands in for TMDB, answering only with the names used below.
 async fn fake_tmdb() -> String {
     use axum::extract::{Query, Request};

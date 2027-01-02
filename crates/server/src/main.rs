@@ -10,6 +10,7 @@ mod fingerprint;
 mod import;
 mod metadata;
 mod play;
+mod playlists;
 mod scan;
 mod segments;
 mod shoko;

@@ -243,6 +243,35 @@ impl Api {
         self.json(Method::POST, path, Some(request)).await
     }
 
+    pub async fn playlists(&self) -> Result<Vec<Playlist>, String> {
+        self.json(Method::GET, "/api/playlists", None::<&()>).await
+    }
+
+    pub async fn playlist(&self, id: i64) -> Result<Page<Item>, String> {
+        let path = format!("/api/items?limit=500&playlist={id}");
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    pub async fn new_playlist(&self, edit: &PlaylistEdit) -> Result<(), String> {
+        let path = "/api/playlists".into();
+        self.change(Method::POST, path, Some(edit)).await
+    }
+
+    pub async fn add_to_playlist(&self, id: i64, what: &Marks) -> Result<(), String> {
+        let path = format!("/api/playlists/{id}/items");
+        self.change(Method::POST, path, Some(what)).await
+    }
+
+    pub async fn edit_playlist(&self, id: i64, edit: &PlaylistEdit) -> Result<(), String> {
+        let path = format!("/api/playlists/{id}");
+        self.change(Method::PUT, path, Some(edit)).await
+    }
+
+    pub async fn delete_playlist(&self, id: i64) -> Result<(), String> {
+        let path = format!("/api/playlists/{id}");
+        self.change(Method::DELETE, path, None::<&()>).await
+    }
+
     pub async fn segments(&self, item: i64) -> Result<Vec<Segment>, String> {
         let path = format!("/api/items/{item}/segments");
         self.json(Method::GET, &path, None::<&()>).await

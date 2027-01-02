@@ -10,6 +10,7 @@ mod grid;
 mod icons;
 mod page;
 mod player;
+mod playlists;
 mod seasons;
 mod select;
 mod session;
@@ -61,6 +62,7 @@ enum View {
     Library(i64),
     Settings,
     Dashboard,
+    Playlists,
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -117,6 +119,9 @@ fn app() -> Element {
         pending: use_signal(|| None),
     };
 
+    // What is being played through, when it is a playlist.
+    let mut queue = use_signal(Vec::<Item>::new);
+    use_context_provider(|| playlists::Queue(queue));
     let colours = theme::use_theme();
     use_context_provider(|| {
         seasons::Compact(Signal::new(
@@ -151,7 +156,10 @@ fn app() -> Element {
                         key: "{item.id}",
                         api: api.clone(),
                         item,
-                        on_back: move |_| playing.set(None),
+                        on_back: move |_| {
+                            queue.set(Vec::new());
+                            playing.set(None);
+                        },
                         on_next: move |next| playing.set(Some(next)),
                     }
                 }
@@ -347,6 +355,7 @@ fn Home(
     let mut sort = use_signal(|| session::load_choice("sort").unwrap_or_else(|| "title".into()));
     let mut unwatched = use_signal(|| session::load_choice("unwatched").as_deref() == Some("true"));
     let mut libraries = use_resource(move || async move { api_signal().libraries().await });
+    let mut lists = use_resource(move || async move { api_signal().playlists().await });
     // The view travels with its items, so one library's are never shown as another's.
     let mut items = use_resource(move || {
         let shown = (view(), tab(), sort(), unwatched(), show(), search());
@@ -423,6 +432,7 @@ fn Home(
     let changed = move |_| {
         libraries.restart();
         items.restart();
+        lists.restart();
     };
     let selection = select::Selection::provide();
     // Going somewhere else gives up what was picked.
@@ -456,7 +466,7 @@ fn Home(
                         // Results must not take the cursor out of the box.
                         last_focus.set(page::NO_TILE);
                         tab.set(Tab::All);
-                        if matches!(view(), View::Settings | View::Dashboard) {
+                        if matches!(view(), View::Settings | View::Dashboard | View::Playlists) {
                             open(View::All);
                         }
                         search.set(e.value());
@@ -477,6 +487,10 @@ fn Home(
                             "{library.name}"
                         }
                     }
+                    // Only once there is one.
+                    if matches!(&*lists.read(), Some(Ok(l)) if !l.is_empty()) {
+                        button { "aria-current": page_of(View::Playlists), onclick: move |_| open(View::Playlists), Svg { icon: Icon::Folder } "Playlists" }
+                    }
                     button { class: "settings-link", "aria-current": page_of(View::Settings), onclick: move |_| open(View::Settings), Svg { icon: Icon::Settings } "Settings" }
                 }
                 if is_admin {
@@ -494,7 +508,9 @@ fn Home(
                 }
             }
             section {
-                if current == View::Dashboard {
+                if current == View::Playlists {
+                    playlists::Playlists { api: api_signal(), playing: nav.playing, on_change: changed }
+                } else if current == View::Dashboard {
                     dashboard::Dashboard { api: api_signal() }
                 } else if current == View::Settings {
                     settings::Settings {

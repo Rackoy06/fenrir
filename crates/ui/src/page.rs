@@ -162,6 +162,7 @@ pub fn Info(
     let focus_play = use_hook(|| item.peek().is_some() || *nav.last_focus.peek() == NO_TILE);
     let mut panel = use_signal(|| None::<Action>);
     let mut notice = use_signal(String::new);
+    let mut adding = use_signal(|| false);
     let mut details = use_resource(move || async move { api().details(&target()).await });
     let mut next = use_resource(move || async move {
         match target() {
@@ -308,12 +309,30 @@ pub fn Info(
                             "Mark unwatched"
                         }
                     }
+                    if item().is_some() {
+                        button { onclick: move |_| adding.toggle(), "Add to playlist" }
+                    }
                     if is_admin {
                         Menu { label: "More options", entries, on_pick: act }
                     }
                 }
                 if !notice().is_empty() {
                     p { class: "notice", role: "status", "{notice}" }
+                }
+                if adding()
+                    && let Some(id) = target().item
+                {
+                    crate::playlists::AddTo {
+                        api: api(),
+                        what: Marks { items: vec![id], ..Marks::default() },
+                        on_done: move |added| {
+                            adding.set(false);
+                            if added {
+                                notice.set("Added to the playlist.".into());
+                                on_change.call(());
+                            }
+                        },
+                    }
                 }
                 if panel() == Some(Action::Edit) {
                     EditForm {

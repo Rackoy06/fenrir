@@ -480,6 +480,37 @@ async function browser_(browser) {
   await nav.filter({ hasText: "TV" }).click();
   await openShow(page);
 
+  // A playlist of two episodes, made from the first one's page.
+  const episodes = (await (await call(page, "GET", "/items?search=Aurora")).json()).items;
+  // By keyboard: a click in the middle of a poster plays it.
+  await page.locator(".tile").first().focus();
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "Add to playlist" }).click();
+  await page.getByLabel("New playlist").fill("Tonight");
+  await page.getByRole("button", { name: "Create" }).click();
+  await page.getByText("Added to the playlist.").waitFor();
+  await call(page, "POST", `/playlists/${(await (await call(page, "GET", "/playlists")).json())[0].id}/items`, { items: [episodes[2].id], shows: [], watched: false });
+  await nav.filter({ hasText: "Playlists" }).click();
+  await page.getByRole("button", { name: "Play Tonight" }).waitFor();
+  await page.screenshot({ path: `${shots}/web-playlists.png` });
+  ok("playlists: made from a page and listed in order", (await page.locator(".playlist .setting").count()) === 3);
+  // Played through: the next is the playlist's, not the show's second episode.
+  await page.getByRole("button", { name: /^Play from / }).first().click();
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime > 0.5, null, { timeout: 20000 });
+  const asked = page.waitForRequest((r) => r.url().endsWith(`/items/${episodes[2].id}/play`));
+  await page.mouse.move(300, 300);
+  await page.getByRole("button", { name: "Next episode" }).click();
+  await asked;
+  ok("playlists: playing through follows the list", true);
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Play Tonight" }).waitFor();
+  await page.getByRole("button", { name: "Delete playlist" }).click();
+  await page.getByRole("button", { name: "Press again to confirm" }).click();
+  await nav.filter({ hasText: "Playlists" }).waitFor({ state: "detached" });
+  ok("playlists: deleting the last one takes it out of the sidebar", true);
+  await nav.filter({ hasText: "TV" }).click();
+  await openShow(page);
+
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.locator(".tile", { hasText: "Colour Bars" }).waitFor();
   const titles = () => page.locator(".tile strong").allTextContents();

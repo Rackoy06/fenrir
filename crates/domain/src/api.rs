@@ -651,3 +651,26 @@ pub struct ImportReport {
     pub missing: Vec<String>,
     pub applied: bool,
 }
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Playlist {
+    pub id: i64,
+    pub name: String,
+    pub count: i64,
+}
+
+/// A new playlist, or a change to one.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PlaylistEdit {
+    #[serde(default)]
+    pub name: Option<String>,
+    /// What a new one starts with.
+    #[serde(default)]
+    pub add: Option<Marks>,
+    /// An item to take out.
+    #[serde(default)]
+    pub remove: Option<i64>,
+    /// An item to move one place earlier.
+    #[serde(default)]
+    pub raise: Option<i64>,
+}

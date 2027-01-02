@@ -9,6 +9,19 @@ implemented **and** tested.
 3. libmpv/mpv playback on Windows (HEVC Main 10, dual audio, ASS).
 4. ffprobe, stored track preferences, then remux and transcoding.
 
+## Done 2027-01-02, tested here and in CI, not yet on a real server
+- [x] Family accounts, per-person libraries, devices
+- [x] Skip intro, recap and credits
+- [x] Administrator's dashboard; database backup and restore
+- [x] Watch history from Plex or Jellyfin
+- [x] Recently added, playlists, noticing new files
+
+## Still to build
+- Secure access from outside the home (HTTPS guidance, sharing with friends)
+- Phone and TV apps; libmpv playback on Windows
+- Watch Together, offline downloads, Live TV, Mediarr integration
+- Rearrangeable layouts (customisation addendum)
+
 ## Phase 0: research and feasibility
 - [x] Research and licence survey of candidate foundations (dependency audit still open)
 - [x] Architecture decision records, independently reviewed
