@@ -12,7 +12,10 @@
         document.head.appendChild(script);
     });
     let wanted = null, drawing = null, ready = false;
+    // Counts up to end the following of an earlier track.
+    let following = 0;
     const stop = () => {
+        following++;
         wanted = null;
         ready = false;
         try { drawing?.dispose(); } catch {}
@@ -31,6 +34,32 @@
     }
     window.fenrirStyled = {
         stop,
+        // Subtitles arrive as the server reads through the file, so they are
+        // fetched again until it has them all.
+        async follow(text, styled) {
+            const mine = ++following;
+            let pause = 1500, round = 0;
+            while (mine === following) {
+                await new Promise((r) => setTimeout(r, pause));
+                // A drawing still starting has nothing to replace yet.
+                if (mine !== following) return;
+                if (styled && drawing && !ready) continue;
+                let partial;
+                try {
+                    const reply = await fetch(text, { cache: 'no-store' });
+                    if (!reply.ok) return;
+                    partial = reply.headers.has('fenrir-partial');
+                    await reply.arrayBuffer();
+                } catch { return; }
+                if (mine !== following) return;
+                const again = `&round=${++round}`;
+                if (styled && drawing) drawing.setTrackByUrl(styled + again);
+                const track = document.querySelector('#player track');
+                if (track) track.src = text + again;
+                if (!partial) return;
+                pause = Math.min(pause * 1.6, 15000);
+            }
+        },
         async start(url, fonts, offset) {
             stop();
             const video = document.getElementById('player');

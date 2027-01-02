@@ -12,6 +12,7 @@ use fenrir_domain::api::*;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// Numbers from here on are files beside the video, not tracks inside it.
 const BESIDE: usize = 1000;
@@ -147,6 +148,9 @@ struct Wanted {
     /// `ass` for the original styling, timed to the film; otherwise WebVTT,
     /// timed to the stream.
     format: Option<String>,
+    /// Send what has been read so far rather than wait for the whole file.
+    #[serde(default)]
+    partial: u8,
 }
 
 /// The ticket is the credential, as for the video itself.
@@ -160,16 +164,42 @@ async fn subtitles(
         Some(index) => (beside(&path).into_iter().nth(index).ok_or(NOT_FOUND)?.0, 0),
         None => (path, number),
     };
-    let (ass, vtt) = extract(&app, &source, item, number, track).await?;
-    let read =
-        |file: PathBuf| async move { tokio::fs::read_to_string(file).await.map_err(|_| FAILED) };
-    let (kind, text) = if wanted.format.as_deref() == Some("ass") {
-        ("text/x-ssa; charset=utf-8", read(ass).await?)
-    } else {
-        let text = shifted(&read(vtt).await?, wanted.offset.max(0));
-        ("text/vtt; charset=utf-8", text)
+    let found = extract(&app, &source, item, number, track, wanted.partial == 1).await?;
+    let styled = wanted.format.as_deref() == Some("ass");
+    let (file, end) = match styled {
+        true => (&found.ass, "\n"),
+        false => (&found.vtt, "\n\n"),
     };
-    Ok(served(kind, text.into_bytes()))
+    let mut whole = found.whole;
+    let text = match tokio::fs::read(file).await {
+        // Only complete lines, or cues, of a file still being written.
+        Ok(bytes) if !whole => {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let kept = text.rfind(end).map_or(0, |at| at + end.len());
+            text[..kept].to_owned()
+        }
+        Ok(bytes) => String::from_utf8(bytes).map_err(|_| FAILED)?,
+        // Finished, and so renamed, between looking and reading.
+        Err(_) if !whole => {
+            whole = true;
+            let done = found.finished(styled);
+            tokio::fs::read_to_string(done).await.map_err(|_| FAILED)?
+        }
+        Err(_) => return Err(FAILED),
+    };
+    let (kind, text) = match styled {
+        true => ("text/x-ssa; charset=utf-8", text),
+        false => (
+            "text/vtt; charset=utf-8",
+            shifted(&text, wanted.offset.max(0)),
+        ),
+    };
+    let mut response = served(kind, text.into_bytes());
+    if !whole {
+        let headers = response.headers_mut();
+        headers.insert("fenrir-partial", header::HeaderValue::from_static("1"));
+    }
+    Ok(response)
 }
 
 /// A font the file carries for its subtitles.
@@ -243,38 +273,109 @@ async fn partial(kept: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-/// Reading a track means reading the whole file, so both forms are kept.
+/// A track taken out of a file, whole or as far as it has been read.
+struct Extracted {
+    ass: PathBuf,
+    vtt: PathBuf,
+    whole: bool,
+    base: PathBuf,
+}
+
+impl Extracted {
+    fn finished(&self, styled: bool) -> PathBuf {
+        with_end(&self.base, if styled { ".ass" } else { ".vtt" })
+    }
+}
+
+fn with_end(base: &Path, end: &str) -> PathBuf {
+    let mut name = base.as_os_str().to_owned();
+    name.push(end);
+    PathBuf::from(name)
+}
+
+/// How long a partial answer waits, so that small files are answered whole.
+const SOON: Duration = Duration::from_millis(500);
+
+/// Reading a track means reading the whole file, so both forms are kept. It is
+/// read once, whoever asks, and carries on if they leave.
 async fn extract(
-    app: &App,
+    app: &Shared,
     path: &Path,
     item: i64,
     number: usize,
     track: usize,
-) -> Reply<(PathBuf, PathBuf)> {
+    partial_will_do: bool,
+) -> Reply<Extracted> {
     let base = kept(app, path, item, &format!("track{number}")).await?;
-    let named = |end: &str| {
-        let mut name = base.clone().into_os_string();
-        name.push(end);
-        PathBuf::from(name)
+    let (ass, vtt) = (with_end(&base, ".ass"), with_end(&base, ".vtt"));
+    let (ass_part, vtt_part) = (with_end(&ass, ".part"), with_end(&vtt, ".part"));
+    let whole = || Extracted {
+        ass: ass.clone(),
+        vtt: vtt.clone(),
+        whole: true,
+        base: base.clone(),
     };
-    let (ass, vtt) = (named(".ass"), named(".vtt"));
+    let exists = async |file: &Path| tokio::fs::metadata(file).await.is_ok();
+    if exists(&vtt).await {
+        return Ok(whole());
+    }
     let lock = app.one_at_a_time(&base);
-    let _one_reader = lock.lock().await;
-    if tokio::fs::metadata(&vtt).await.is_ok() {
-        return Ok((ass, vtt));
+    if let Ok(reading) = lock.clone().try_lock_owned()
+        && !exists(&vtt).await
+    {
+        if let Some(dir) = base.parent()
+            && let Err(e) = tokio::fs::create_dir_all(dir).await
+        {
+            eprintln!("cannot keep subtitles: {e}");
+        }
+        // Left by an earlier run, they would pass for this one's.
+        let _ = tokio::fs::remove_file(&vtt_part).await;
+        let app = app.clone();
+        let path = path.to_owned();
+        let (ass, vtt) = (ass.clone(), vtt.clone());
+        let (ass_part, vtt_part) = (ass_part.clone(), vtt_part.clone());
+        tokio::spawn(async move {
+            let _reading = reading;
+            let Ok(_turn) = app.extractors.acquire().await else {
+                return;
+            };
+            // The WebVTT file goes in last: its presence says both are whole.
+            let done = play::subtitles(&path, track, &ass_part, &vtt_part).await
+                && tokio::fs::rename(&ass_part, &ass).await.is_ok()
+                && tokio::fs::rename(&vtt_part, &vtt).await.is_ok();
+            if !done {
+                let _ = tokio::fs::remove_file(&ass_part).await;
+                let _ = tokio::fs::remove_file(&vtt_part).await;
+            }
+        });
     }
-    let _turn = app.extractors.acquire().await.map_err(|_| FAILED)?;
-    let (new_ass, new_vtt) = (partial(&ass).await, partial(&vtt).await);
-    // The WebVTT file goes in last: its presence says both are whole.
-    let done = play::subtitles(path, track, &new_ass, &new_vtt).await
-        && tokio::fs::rename(&new_ass, &ass).await.is_ok()
-        && tokio::fs::rename(&new_vtt, &vtt).await.is_ok();
-    if done {
-        return Ok((ass, vtt));
+    let began = Instant::now();
+    loop {
+        if exists(&vtt).await {
+            return Ok(whole());
+        }
+        // Nobody reading any more, and nothing to show for it.
+        if lock.try_lock().is_ok() {
+            return match exists(&vtt).await {
+                true => Ok(whole()),
+                false => Err(FAILED),
+            };
+        }
+        if partial_will_do
+            && began.elapsed() >= SOON
+            && tokio::fs::read_to_string(&vtt_part)
+                .await
+                .is_ok_and(|t| t.contains(" --> "))
+        {
+            return Ok(Extracted {
+                ass: ass_part,
+                vtt: vtt_part,
+                whole: false,
+                base,
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    let _ = tokio::fs::remove_file(&new_ass).await;
-    let _ = tokio::fs::remove_file(&new_vtt).await;
-    Err(FAILED)
 }
 
 /// `hh:mm:ss.mmm` or `mm:ss.mmm`, in milliseconds.

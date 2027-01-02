@@ -225,9 +225,11 @@ pub async fn subtitles(path: &Path, number: usize, ass: &Path, vtt: &Path) -> bo
         .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
         .args(["-protocol_whitelist", "file", "-i"])
         .arg(path)
-        .args(["-map", &track, "-f", "ass"])
+        // Written out line by line, so the start can be used while the rest of
+        // the file is still being read.
+        .args(["-map", &track, "-flush_packets", "1", "-f", "ass"])
         .arg(ass)
-        .args(["-map", &track, "-f", "webvtt"])
+        .args(["-map", &track, "-flush_packets", "1", "-f", "webvtt"])
         .arg(vtt)
         .stdin(Stdio::null())
         .kill_on_drop(true)

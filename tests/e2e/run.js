@@ -269,8 +269,18 @@ async function conversion(page) {
   // The first Escape shuts the list, the second leaves.
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
+  // Subtitles that are slow to be read out of the file must not hold the video.
+  let arrived = false;
+  await page.route("**/api/subtitles/**", async (route) => {
+    await sleep(12000);
+    arrived = true;
+    await route.continue().catch(() => {});
+  });
   await page.getByRole("button", { name: /^Play .*Surround Film/ }).click();
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime > 1, null, { timeout: 10000 }).catch(() => {});
+  ok("player: the film starts without waiting for subtitles", !arrived && (await page.evaluate(() => document.getElementById("player")?.currentTime > 1)));
   await page.waitForFunction(() => document.getElementById("player")?.textTracks[0]?.cues?.length > 0, null, { timeout: 30000 });
+  await page.unroute("**/api/subtitles/**");
   await tracks();
   ok("tracks: a subtitle file beside the film is offered", (await group("Subtitles").getByRole("menuitemradio", { name: /French/ }).count()) === 1);
   ok("tracks: both choices are remembered", (await chosen("Audio")) === "Japanese" && (await chosen("Subtitles")) === "English");

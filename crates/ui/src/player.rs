@@ -221,6 +221,19 @@ pub fn Player(
             api().play(id, &request).await
         }
     });
+    // The stream that has begun to play. Subtitles are only asked for then: a
+    // browser will not start a video while a track given with it is loading,
+    // and reading one out of a file takes as long as the file is big.
+    let mut rolling = use_signal(String::new);
+    // The names from the metadata; the item's show is only its folder.
+    let details = use_resource(move || async move {
+        let target = Target {
+            item: Some(id),
+            library: None,
+            series: None,
+        };
+        api().details(&target).await
+    });
     let mut error = use_signal(String::new);
     let mut state = use_signal(Playback::default);
     // Ticks since the viewer last did anything; the controls then fade.
@@ -460,11 +473,16 @@ pub fn Player(
         _ => None,
     };
     // A show's name goes first, with the episode under it.
-    let (heading_text, under_text) = match (&item.series, number) {
-        (Some(series), Some(number)) => {
-            (series.clone(), Some(format!("{number} · {}", item.title)))
-        }
-        _ => (item.title.clone(), item.year.map(|y| y.to_string())),
+    let (heading_text, under_text) = match &*details.read() {
+        Some(Ok(found)) => match (&found.show, number) {
+            (Some(show), Some(number)) => {
+                (show.clone(), Some(format!("{number} · {}", found.title)))
+            }
+            _ => (found.title.clone(), found.year.map(|y| y.to_string())),
+        },
+        // Nothing yet, rather than a folder's name that then changes.
+        None => (String::new(), None),
+        Some(Err(_)) => (item.title.clone(), number),
     };
 
     rsx! {
@@ -519,21 +537,30 @@ pub fn Player(
                     let converted = found.converted.is_some();
                     let offset_ms = found.offset_ms;
                     let at = (start() - found.offset_ms).max(0) as f64 / 1000.0;
+                    // The page's own script can fetch the rest as it is read.
+                    let partial = if cfg!(target_arch = "wasm32") { "&partial=1" } else { "" };
                     let captions = subtitle.map(|number| {
-                        format!("{}/{number}?offset={}", found.subtitle_url, found.offset_ms)
+                        format!("{}/{number}?offset={}{partial}", found.subtitle_url, found.offset_ms)
                     });
                     let fonts: Vec<String> = found
                         .fonts
                         .iter()
                         .map(|n| format!("{}/fonts/{n}", found.subtitle_url))
                         .collect();
-                    let draw = captions.as_ref().filter(|_| styled).map(|url| {
-                        format!(
-                            "window.fenrirStyled?.start({:?}, {fonts:?}, {});",
-                            format!("{url}&format=ass"),
-                            found.offset_ms as f64 / 1000.0
-                        )
+                    let show_captions = captions.as_ref().map(|url| {
+                        let ass = format!("{url}&format=ass");
+                        match styled {
+                            true => format!(
+                                "window.fenrirStyled?.start({ass:?}, {fonts:?}, {}); window.fenrirStyled?.follow({url:?}, {ass:?});",
+                                found.offset_ms as f64 / 1000.0
+                            ),
+                            false => format!(
+                                "window.fenrirStyled?.stop(); for (const t of document.getElementById('player').textTracks) t.mode = 'showing'; window.fenrirStyled?.follow({url:?}, null);"
+                            ),
+                        }
                     });
+                    let started = rolling() == found.url;
+                    let playing_url = found.url.clone();
                     let url = found.url.clone();
                     rsx! {
                         div { key: "{found.url}", class: "stage",
@@ -567,6 +594,11 @@ pub fn Player(
                                         document::eval(&format!("document.getElementById('player').currentTime = {at};"));
                                     }
                                 },
+                                onplaying: move |_| {
+                                    if *rolling.peek() != playing_url {
+                                        rolling.set(playing_url.clone());
+                                    }
+                                },
                                 onpause: move |_| save(),
                                 onended: move |_| save(),
                                 onerror: move |_| {
@@ -588,7 +620,7 @@ pub fn Player(
                                         }
                                     });
                                 },
-                                if let Some(src) = captions {
+                                if let Some(src) = captions.filter(|_| started) {
                                     track {
                                         key: "{src}",
                                         kind: "subtitles",
@@ -596,9 +628,9 @@ pub fn Player(
                                         src: "{src}",
                                         default: true,
                                         onmounted: move |_| {
-                                            document::eval(draw.as_deref().unwrap_or(
-                                                "window.fenrirStyled?.stop(); for (const t of document.getElementById('player').textTracks) t.mode = 'showing';",
-                                            ));
+                                            if let Some(script) = &show_captions {
+                                                document::eval(script);
+                                            }
                                         },
                                     }
                                 }
@@ -707,39 +739,41 @@ pub fn Player(
                                 e.stop_propagation();
                             }
                         },
-                        if found.audio.len() > 1 {
+                        div { class: "lists",
+                            if found.audio.len() > 1 {
+                                Choices {
+                                    title: "Audio",
+                                    options: found.audio.iter().map(|t| (Some(t.number), track_label(t))).collect::<Vec<_>>(),
+                                    chosen: Some(found.audio_track),
+                                    on_pick: move |number: Option<usize>| async move {
+                                        if let Some(number) = number {
+                                            change_audio(number).await;
+                                        }
+                                    },
+                                }
+                            }
+                            if !found.subtitles.is_empty() {
+                                Choices {
+                                    title: "Subtitles",
+                                    options: std::iter::once((None, "Off".to_string()))
+                                        .chain(found.subtitles.iter().map(|t| (Some(t.number), track_label(t))))
+                                        .collect::<Vec<_>>(),
+                                    chosen: subtitle,
+                                    on_pick: move |number| change_subtitles(number),
+                                }
+                            }
                             Choices {
-                                title: "Audio",
-                                options: found.audio.iter().map(|t| (Some(t.number), track_label(t))).collect::<Vec<_>>(),
-                                chosen: Some(found.audio_track),
-                                on_pick: move |number: Option<usize>| async move {
-                                    if let Some(number) = number {
-                                        change_audio(number).await;
+                                title: "Speed",
+                                options: SPEEDS.iter().map(|(n, text, _)| (Some(*n), text.to_string())).collect::<Vec<_>>(),
+                                chosen: SPEEDS.iter().find(|s| s.2 == now.rate).map(|s| s.0),
+                                on_pick: move |number: Option<usize>| {
+                                    if let Some((_, _, rate)) = SPEEDS.iter().find(|s| Some(s.0) == number) {
+                                        document::eval(&format!(
+                                            "const v = document.getElementById('player'); if (v) v.playbackRate = v.defaultPlaybackRate = {rate};"
+                                        ));
                                     }
                                 },
                             }
-                        }
-                        if !found.subtitles.is_empty() {
-                            Choices {
-                                title: "Subtitles",
-                                options: std::iter::once((None, "Off".to_string()))
-                                    .chain(found.subtitles.iter().map(|t| (Some(t.number), track_label(t))))
-                                    .collect::<Vec<_>>(),
-                                chosen: subtitle,
-                                on_pick: move |number| change_subtitles(number),
-                            }
-                        }
-                        Choices {
-                            title: "Speed",
-                            options: SPEEDS.iter().map(|(n, text, _)| (Some(*n), text.to_string())).collect::<Vec<_>>(),
-                            chosen: SPEEDS.iter().find(|s| s.2 == now.rate).map(|s| s.0),
-                            on_pick: move |number: Option<usize>| {
-                                if let Some((_, _, rate)) = SPEEDS.iter().find(|s| Some(s.0) == number) {
-                                    document::eval(&format!(
-                                        "const v = document.getElementById('player'); if (v) v.playbackRate = v.defaultPlaybackRate = {rate};"
-                                    ));
-                                }
-                            },
                         }
                         p { class: "how", "{found.how}" }
                     }
