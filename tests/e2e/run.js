@@ -504,6 +504,8 @@ async function browser_(browser) {
   ok("playlists: playing through follows the list", true);
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: "Play Tonight" }).waitFor();
+  // Put back what playing changed: the restart checks count what is part-watched.
+  await call(page, "POST", "/watched", { items: [episodes[0].id, episodes[2].id], shows: [], watched: false });
   await page.getByRole("button", { name: "Delete playlist" }).click();
   await page.getByRole("button", { name: "Press again to confirm" }).click();
   await nav.filter({ hasText: "Playlists" }).waitFor({ state: "detached" });

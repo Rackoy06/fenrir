@@ -25,3 +25,5 @@ SERVER=$!
 trap 'kill $SERVER $TMDB' EXIT
 for _ in $(seq 50); do grep -q 'listening on' "$WORK/server.log" && break; sleep 0.1; done
 BASE=http://127.0.0.1:8947 MEDIA="$WORK/media/library" CONVERT="$CONVERT" FILMS="$WORK/media/films" ANIME="$WORK/media/anime" SHOKO=http://127.0.0.1:8948/shoko DESKTOP_EXE="${FENRIR_TEST_DESKTOP:+$TARGET/debug/fenrir.exe}" node run.js
+# What must still be there after a restart; checked here against the same server.
+BASE=http://127.0.0.1:8947 PHASE=restarted node run.js
