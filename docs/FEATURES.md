@@ -39,7 +39,8 @@ in its target setting. Anything not listed is not started.
 | F app icon for browser tab, home screen and Windows window | Icons served; not checked on a device |
 | Own TMDB key in Settings | Verified (API tests) |
 | Sort by title or date added, unwatched-only filter | Verified (API and end-to-end tests) |
-| Per-user library access, admin-only management | Verified (API tests; no UI for creating users) |
+| Per-user library access, admin-only management | Verified (API tests) |
+| Family accounts in Settings: add, remove, set passwords, choose libraries; change own password; see and sign out devices | Verified (API and end-to-end tests) |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |
 | Direct file streaming with ranges and revocable tickets | Verified |
 | Per-user watched state, resume position, unwatched counts | Verified (API); UI verified for progress badge |

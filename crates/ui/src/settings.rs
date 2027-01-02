@@ -69,7 +69,7 @@ pub fn Settings(
             p { class: "notice", role: "status", "{notice}" }
         }
         ul { class: "libraries",
-            for (index, library) in libraries.into_iter().enumerate() {
+            for (index, library) in libraries.clone().into_iter().enumerate() {
                 li {
                     key: "{library.id}",
                     class: if dragged() == Some(index) { "panel dragged" } else { "panel" },
@@ -169,9 +169,11 @@ pub fn Settings(
                 }
             }
             Metadata { api: api(), on_change }
+            crate::accounts::People { api: api(), libraries: libraries.clone() }
         }
         crate::theme::Picker { api: api() }
         Motion { api: api(), on_change }
+        crate::accounts::Account { api: api() }
         }
     }
 }
@@ -638,7 +640,7 @@ fn FolderRow(
 
 /// Removing forgets watch history, so it takes a second press.
 #[component]
-fn Confirm(label: String, on_confirm: EventHandler<()>) -> Element {
+pub fn Confirm(label: String, on_confirm: EventHandler<()>) -> Element {
     let mut armed = use_signal(|| false);
     rsx! {
         button {

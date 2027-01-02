@@ -1306,3 +1306,58 @@ async fn saved_filler_lists_outlast_the_site() {
     crate::filler::update_from(&s.app, "http://127.0.0.1:1", library).await;
     assert_eq!(s.items(&token).await.len(), 1);
 }
+
+#[tokio::test]
+async fn family_accounts_see_only_what_they_are_given() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("Film.mkv", b"one");
+    let body = json!({"name": "L", "media": "movies", "path": s.media.path()});
+    let (_, library) = s.call("POST", "/api/libraries", &token, body).await;
+    s.scan(&token, library["id"].as_i64().unwrap()).await;
+
+    let person = json!({"username": "sam", "password": "battery staple", "library_ids": []});
+    let (status, _) = s.call("POST", "/api/users", &token, person).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let signing = json!({"username": "sam", "password": "battery staple"});
+    let (_, session) = s.call("POST", "/api/login", "", signing.clone()).await;
+    let sam = session["token"].as_str().unwrap().to_owned();
+    assert_eq!(s.items(&sam).await.len(), 0);
+    let (status, _) = s.call("GET", "/api/users", &sam, Value::Null).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (_, people) = s.call("GET", "/api/users", &token, Value::Null).await;
+    let (admin, id) = (people[0]["id"].clone(), people[1]["id"].clone());
+    let url = format!("/api/users/{id}");
+    let given = json!({"library_ids": [library["id"]]});
+    let (status, _) = s.call("PUT", &url, &token, given).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(s.items(&sam).await.len(), 1);
+
+    // The administrator is not changed or removed this way.
+    let own = format!("/api/users/{admin}");
+    let (status, _) = s.call("DELETE", &own, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Two devices; changing the password signs the other one out.
+    let (_, second) = s.call("POST", "/api/login", "", signing).await;
+    let second = second["token"].as_str().unwrap().to_owned();
+    let (_, devices) = s.call("GET", "/api/devices", &sam, Value::Null).await;
+    assert_eq!(devices.as_array().unwrap().len(), 2);
+    assert_eq!(devices[0]["current"], true);
+    let wrong = json!({"current": "nope", "new": "another one here"});
+    let (status, _) = s.call("PUT", "/api/password", &sam, wrong).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let right = json!({"current": "battery staple", "new": "another one here"});
+    let (status, _) = s.call("PUT", "/api/password", &sam, right).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = s.call("GET", "/api/items", &second, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(s.items(&sam).await.len(), 1);
+
+    // Removed along with their sessions.
+    let (status, _) = s.call("DELETE", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = s.call("GET", "/api/items", &sam, Value::Null).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+}

@@ -237,6 +237,49 @@ pub struct DetailsEdit {
     pub overview: String,
 }
 
+/// Someone with an account, as the administrator sees them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Member {
+    pub id: i64,
+    pub username: String,
+    pub is_admin: bool,
+    /// The libraries they may see; the administrator sees all.
+    pub library_ids: Vec<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct NewMember {
+    pub username: String,
+    pub password: String,
+    pub library_ids: Vec<i64>,
+}
+
+/// What is not given stays as it was.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MemberEdit {
+    #[serde(default)]
+    pub password: Option<String>,
+    #[serde(default)]
+    pub library_ids: Option<Vec<i64>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PasswordChange {
+    pub current: String,
+    pub new: String,
+}
+
+/// A device someone is signed in on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Device {
+    pub id: i64,
+    pub name: String,
+    /// Seconds since 1970 when it was last used, or 0 where unknown.
+    pub seen: i64,
+    /// The one asking.
+    pub current: bool,
+}
+
 /// Several things marked watched or unwatched together.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Marks {

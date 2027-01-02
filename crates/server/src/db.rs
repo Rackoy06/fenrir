@@ -226,6 +226,11 @@ CREATE TABLE filler_lists (
     fetched_at INTEGER NOT NULL
 );
 "#,
+    // The devices each person is signed in on.
+    r#"
+ALTER TABLE sessions ADD COLUMN device TEXT;
+ALTER TABLE sessions ADD COLUMN seen INTEGER;
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

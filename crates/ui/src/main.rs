@@ -1,6 +1,7 @@
 //! Browsing UI shared by the web and desktop builds. Playback here uses the
 //! WebView's `<video>`; native engines are not implemented yet (ADR 0001).
 
+mod accounts;
 mod api;
 mod brand;
 mod credit;

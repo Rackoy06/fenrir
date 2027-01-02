@@ -61,7 +61,8 @@
 - File identity is sampled, not a full hash. Ambiguous renames become new items.
 - Database calls run on async threads; not load tested.
 - No Content-Security-Policy yet (the UI uses `document::eval`).
-- No device list, session revocation by admin, or backup tooling.
+- The administrator cannot see other people's devices (changing their password
+  signs them out). No backup tooling.
 - Customisation covers colours only: nothing can be moved or rearranged, and
   there is no light preset. The Windows client does not keep colours between
   runs unless the server syncs them.

@@ -4,7 +4,7 @@ use crate::encoder::Encoder;
 use crate::{appearance, subtitles};
 use crate::{auth, metadata, play, scan, shoko, tmdb};
 use axum::extract::{DefaultBodyLimit, FromRequestParts, Path as UrlPath, Query, Request, State};
-use axum::http::{HeaderValue, StatusCode, header, request::Parts};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
@@ -99,6 +99,13 @@ impl App {
     #[cfg(test)]
     pub async fn hold_scan_lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.scanning.lock().await
+    }
+
+    pub(crate) fn clear_attempts(&self, key: &str) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear(key);
     }
 
     pub fn needs_setup(&self) -> bool {
@@ -260,7 +267,14 @@ impl FromRequestParts<Shared> for User {
             return Err(denied);
         };
         let session = auth::digest(token);
-        user_for(&app.db(), &session)?.ok_or(denied)
+        let db = app.db();
+        let user = user_for(&db, &session)?.ok_or(denied)?;
+        // When each device was last used, to the hour.
+        db.execute(
+            "UPDATE sessions SET seen = ?2 WHERE token_hash = ?1 AND COALESCE(seen, 0) < ?2 - 3600",
+            params![session, now()],
+        )?;
+        Ok(user)
     }
 }
 
@@ -315,7 +329,6 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/setup", post(setup))
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
-        .route("/api/users", post(create_user))
         .route("/api/libraries", get(libraries).post(add_library))
         .route("/api/browse", get(browse))
         .route("/api/settings", get(get_settings).put(put_settings))
@@ -347,6 +360,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .merge(appearance::routes())
         .merge(metadata::routes())
         .merge(shoko::routes())
+        .merge(crate::accounts::routes())
         .with_state(app);
     let router = match web_dir {
         Some(dir) => router.fallback_service(ServeDir::new(dir)),
@@ -373,7 +387,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         ))
 }
 
-fn validate(username: &str, password: &str) -> Reply<()> {
+pub(crate) fn validate(username: &str, password: &str) -> Reply<()> {
     if username.trim().is_empty() || username.len() > 64 {
         return Err(Failure(
             StatusCode::BAD_REQUEST,
@@ -391,7 +405,7 @@ fn validate(username: &str, password: &str) -> Reply<()> {
 
 /// Runs password work off the async threads, refusing when already saturated.
 /// The permit moves into the closure, so dropped requests cannot free it early.
-async fn password_work<T: Send + 'static>(
+pub(crate) async fn password_work<T: Send + 'static>(
     app: &App,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Reply<T> {
@@ -408,7 +422,7 @@ async fn password_work<T: Send + 'static>(
     .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))
 }
 
-async fn hash(app: &App, password: String) -> Reply<String> {
+pub(crate) async fn hash(app: &App, password: String) -> Reply<String> {
     password_work(app, move || auth::hash_password(&password))
         .await?
         .map_err(|_| Failure(StatusCode::INTERNAL_SERVER_ERROR, "internal error"))
@@ -419,12 +433,25 @@ fn start_session(
     user_id: i64,
     username: String,
     is_admin: bool,
+    headers: &HeaderMap,
 ) -> Reply<Json<Session>> {
     let token = auth::random_hex::<32>();
     db.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?;
     db.execute(
-        "INSERT INTO sessions (token_hash, user_id, expires_at) VALUES (?1, ?2, ?3)",
-        params![auth::digest(&token), user_id, now() + auth::SESSION_SECONDS],
+        "INSERT INTO sessions (token_hash, user_id, expires_at, device, seen)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            auth::digest(&token),
+            user_id,
+            now() + auth::SESSION_SECONDS,
+            crate::accounts::device_name(
+                headers
+                    .get(header::USER_AGENT)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+            ),
+            now()
+        ],
     )?;
     Ok(Json(Session {
         token,
@@ -433,7 +460,7 @@ fn start_session(
     }))
 }
 
-fn throttle(app: &App, key: &str) -> Reply<()> {
+pub(crate) fn throttle(app: &App, key: &str) -> Reply<()> {
     if app
         .attempts
         .lock()
@@ -455,7 +482,11 @@ async fn status(State(app): State<Shared>) -> Json<Status> {
     })
 }
 
-async fn setup(State(app): State<Shared>, Json(body): Json<Credentials>) -> Reply<Json<Session>> {
+async fn setup(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Credentials>,
+) -> Reply<Json<Session>> {
     if !app.needs_setup() {
         return Err(Failure(StatusCode::CONFLICT, "setup is already complete"));
     }
@@ -471,10 +502,14 @@ async fn setup(State(app): State<Shared>, Json(body): Json<Credentials>) -> Repl
     if created == 0 {
         return Err(Failure(StatusCode::CONFLICT, "setup is already complete"));
     }
-    start_session(&db, db.last_insert_rowid(), body.username, true)
+    start_session(&db, db.last_insert_rowid(), body.username, true, &headers)
 }
 
-async fn login(State(app): State<Shared>, Json(body): Json<Credentials>) -> Reply<Json<Session>> {
+async fn login(
+    State(app): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Credentials>,
+) -> Reply<Json<Session>> {
     if body.username.len() > 64 || body.password.len() > 256 {
         return Err(Failure(
             StatusCode::UNAUTHORIZED,
@@ -502,7 +537,7 @@ async fn login(State(app): State<Shared>, Json(body): Json<Credentials>) -> Repl
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clear(&key);
-            start_session(&app.db(), id, username, is_admin)
+            start_session(&app.db(), id, username, is_admin, &headers)
         }
         _ => Err(Failure(
             StatusCode::UNAUTHORIZED,
@@ -517,39 +552,6 @@ async fn logout(State(app): State<Shared>, user: User) -> Reply<StatusCode> {
         [&user.session],
     )?;
     Ok(StatusCode::NO_CONTENT)
-}
-
-#[derive(Deserialize)]
-struct NewUser {
-    username: String,
-    password: String,
-    library_ids: Vec<i64>,
-}
-
-async fn create_user(
-    State(app): State<Shared>,
-    _: Admin,
-    Json(body): Json<NewUser>,
-) -> Reply<StatusCode> {
-    validate(&body.username, &body.password)?;
-    let password_hash = hash(&app, body.password).await?;
-    let mut db = app.db();
-    let tx = db.transaction()?;
-    tx.execute(
-        "INSERT INTO users (username, password_hash, is_admin) VALUES (?1, ?2, 0)",
-        params![body.username, password_hash],
-    )
-    .map_err(|_| Failure(StatusCode::CONFLICT, "username is taken"))?;
-    let user_id = tx.last_insert_rowid();
-    for library_id in body.library_ids {
-        tx.execute(
-            "INSERT INTO user_libraries (user_id, library_id) VALUES (?1, ?2)",
-            params![user_id, library_id],
-        )
-        .map_err(|_| Failure(StatusCode::BAD_REQUEST, "unknown or repeated library"))?;
-    }
-    tx.commit()?;
-    Ok(StatusCode::CREATED)
 }
 
 async fn libraries(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Library>>> {

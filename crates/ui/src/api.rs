@@ -150,6 +150,43 @@ impl Api {
         Ok(at.and_then(|at| episodes.into_iter().nth(at + 1)))
     }
 
+    pub async fn people(&self) -> Result<Vec<Member>, String> {
+        self.json(Method::GET, "/api/users", None::<&()>).await
+    }
+
+    pub async fn add_person(&self, person: &NewMember) -> Result<(), String> {
+        let path = "/api/users".into();
+        self.change(Method::POST, path, Some(person)).await
+    }
+
+    pub async fn edit_person(&self, id: i64, edit: &MemberEdit) -> Result<(), String> {
+        let path = format!("/api/users/{id}");
+        self.change(Method::PUT, path, Some(edit)).await
+    }
+
+    pub async fn remove_person(&self, id: i64) -> Result<(), String> {
+        let path = format!("/api/users/{id}");
+        self.change(Method::DELETE, path, None::<&()>).await
+    }
+
+    pub async fn change_password(&self, change: &PasswordChange) -> Result<(), String> {
+        let path = "/api/password".into();
+        self.change(Method::PUT, path, Some(change)).await
+    }
+
+    pub async fn devices(&self) -> Result<Vec<Device>, String> {
+        self.json(Method::GET, "/api/devices", None::<&()>).await
+    }
+
+    /// One device, or with none given every device but this one.
+    pub async fn sign_out_device(&self, id: Option<i64>) -> Result<(), String> {
+        let path = match id {
+            Some(id) => format!("/api/devices/{id}"),
+            None => "/api/devices".into(),
+        };
+        self.change(Method::DELETE, path, None::<&()>).await
+    }
+
     pub async fn mark(&self, marks: &Marks) -> Result<(), String> {
         let path = "/api/watched".into();
         self.change(Method::POST, path, Some(marks)).await
