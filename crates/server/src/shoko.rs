@@ -700,6 +700,21 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
                 similar.join(","),
             ],
         )?;
+        // Each season is a series of its own, with its own poster.
+        tx.execute(
+            "DELETE FROM season_meta WHERE library_id = ?1 AND series = ?2",
+            params![library, show.key],
+        )?;
+        for placed in layout.items.iter().filter(|p| p.show == show.key) {
+            let info = layout.series.get(&i64::from(placed.at.series_id));
+            if let Some(poster) = info.and_then(|s| s.poster.as_ref()) {
+                tx.execute(
+                    "INSERT OR IGNORE INTO season_meta (library_id, series, season, poster)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    params![library, show.key, placed.at.season, poster],
+                )?;
+            }
+        }
     }
     tx.commit()
 }

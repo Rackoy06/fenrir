@@ -68,6 +68,4 @@
 
 - Arrow keys move within the poster grid only; the sidebar needs Tab, a pointer
   or touch.
-- Anime filler is matched by exact show title, and the saved lists cover only
-  shows that have been in a library while someone had hiding on. A show added
-  after animefillerlist.com went away would have no list.
+- Anime filler is matched by exact show title.

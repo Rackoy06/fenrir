@@ -255,7 +255,7 @@ fn update_show(db: &Connection, library: i64, series: &str, found: &Found) -> ru
             similar_ids(Some(found)),
         ],
     )?;
-    Ok(())
+    store_seasons(db, library, series, found)
 }
 
 /// Items with no metadata yet: id, file name without extension, top folder.
@@ -342,7 +342,9 @@ async fn fetch_shows(
         .db()
         .prepare(
             "SELECT series, tmdb_id FROM show_meta WHERE library_id = ?1 AND tmdb_id IS NOT NULL
-             AND (?2 OR genres IS NULL) AND series NOT LIKE 'shoko:%'",
+             AND (?2 OR genres IS NULL OR series NOT IN
+                 (SELECT series FROM season_meta WHERE library_id = ?1))
+             AND series NOT LIKE 'shoko:%'",
         )
         .and_then(|mut s| {
             s.query_map(params![library, again], |r| Ok((r.get(0)?, r.get(1)?)))?
@@ -528,18 +530,34 @@ fn store_show(
             similar_ids(found),
         ],
     )?;
-    if let Some(found) = found.filter(|f| !f.seasons.is_empty()) {
+    if let Some(found) = found {
+        store_seasons(db, library, series, found)?;
+    }
+    Ok(())
+}
+
+/// Each season's poster. A show with none is noted, so it is not asked again.
+fn store_seasons(
+    db: &Connection,
+    library: i64,
+    series: &str,
+    found: &Found,
+) -> rusqlite::Result<()> {
+    db.execute(
+        "DELETE FROM season_meta WHERE library_id = ?1 AND series = ?2",
+        params![library, series],
+    )?;
+    let none = [(-1, String::new())];
+    let seasons = match found.seasons.is_empty() {
+        true => &none[..],
+        false => &found.seasons,
+    };
+    for (season, poster) in seasons {
         db.execute(
-            "DELETE FROM season_meta WHERE library_id = ?1 AND series = ?2",
-            params![library, series],
+            "INSERT OR IGNORE INTO season_meta (library_id, series, season, poster)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![library, series, season, poster],
         )?;
-        for (season, poster) in &found.seasons {
-            db.execute(
-                "INSERT OR IGNORE INTO season_meta (library_id, series, season, poster)
-                 VALUES (?1, ?2, ?3, ?4)",
-                params![library, series, season, poster],
-            )?;
-        }
     }
     Ok(())
 }

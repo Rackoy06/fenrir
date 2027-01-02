@@ -126,6 +126,17 @@ button.quick { position: absolute; top: 50%; left: 50%; translate: -50% -50%; wi
 .over .dots { opacity: 0; background: #000c; }
 .cell:hover .quick, .quick:focus-visible, .cell:hover .dots, .dots:focus-visible, .dots[aria-expanded="true"] { opacity: 1; }
 
+/* Picking several at once. */
+.mark { position: absolute; z-index: 2; top: .45rem; left: .45rem; display: flex; align-items: center; justify-content: center; width: 1.6rem; height: 1.6rem; border: 2px solid #fff; border-radius: 50%; background: #0009; color: transparent; }
+.picked .mark { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
+.picked .poster { outline: 3px solid var(--accent); outline-offset: -3px; }
+.selection { position: sticky; z-index: 3; bottom: max(1rem, env(safe-area-inset-bottom)); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: .5rem; width: fit-content; max-width: 100%; margin: 1.5rem auto 0; padding: .6rem .8rem; background: var(--raised); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: 0 10px 30px #000c; }
+.selection strong { margin: 0 .5rem; }
+.selection button:not(.primary, .quiet) { background: #ffffff14; }
+/* A season's title, with the way back to all of them. */
+.season-head { display: flex; align-items: center; gap: .3rem; margin: 1.2rem 0 .8rem -.6rem; }
+.season-head h3 { margin: 0; font-size: 1.2rem; }
+
 /* Menus */
 .menu { position: relative; display: inline-flex; }
 /* Shown in the top layer and placed by script, so nothing cuts them off. */

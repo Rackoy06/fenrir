@@ -6,6 +6,7 @@ use crate::api::Api;
 use crate::grid::{Section, Shelves};
 use crate::icons::{Icon, Svg};
 use crate::page::{self, Nav};
+use crate::select::{self, Pick, Selection};
 use dioxus::prelude::*;
 use fenrir_domain::api::*;
 
@@ -104,8 +105,8 @@ pub fn Seasons(
                         chosen.set(None);
                     }
                 },
-                div { class: "row",
-                    button { class: "quiet", onclick: move |_| chosen.set(None), Svg { icon: Icon::Back } "All seasons" }
+                div { class: "season-head",
+                    button { class: "quiet icon-only", "aria-label": "All seasons", title: "All seasons", onclick: move |_| chosen.set(None), Svg { icon: Icon::Back } }
                     h3 { "{title}" }
                 }
                 Shelves {
@@ -124,35 +125,54 @@ pub fn Seasons(
     rsx! {
         div { class: "grid seasons",
             for section in sections {
-                {
-                    let number = section.season;
-                    let title = section.title.clone().unwrap_or_default();
-                    let count = section.items.len();
-                    let left = section.items.iter().filter(|i| !i.watched).count();
-                    rsx! {
-                        div { key: "{number:?}", class: "cell",
-                            button {
-                                class: "card",
-                                onclick: move |_| chosen.set(Some(number)),
-                                span { class: "poster",
-                                    if let Some(art) = section.art.as_ref().filter(|a| !a.is_empty()) {
-                                        img { src: "{art}", alt: "", loading: "lazy" }
-                                    } else {
-                                        span { class: "stand-in", "{title}" }
-                                    }
-                                    if left > 0 {
-                                        span { class: "badge", title: "Episodes to watch", "{left}" }
-                                    } else {
-                                        span { class: "badge tick", role: "img", "aria-label": "Watched", Svg { icon: Icon::Check } }
-                                    }
-                                }
-                                span { class: "caption",
-                                    strong { "{title}" }
-                                    small { if count == 1 { "1 episode" } else { "{count} episodes" } }
-                                }
-                            }
-                        }
+                Card { key: "{section.season:?}", section, chosen }
+            }
+        }
+    }
+}
+
+/// A season's poster in the compact view.
+#[component]
+fn Card(section: Section, mut chosen: Signal<Option<Option<i64>>>) -> Element {
+    let number = section.season;
+    let title = section.title.clone().unwrap_or_default();
+    let count = section.items.len();
+    let left = section.items.iter().filter(|i| !i.watched).count();
+    let picks: Vec<Pick> = section.items.iter().map(|i| Pick::Item(i.id)).collect();
+    let selection = use_context::<Selection>();
+    select::use_shown(picks.clone());
+    let picking = (selection.on)();
+    let picked = picking && selection.has(&picks);
+    rsx! {
+        div { class: "cell",
+            button {
+                class: if picked { "card picked" } else { "card" },
+                "aria-pressed": if picking { "{picked}" },
+                onclick: move |_| {
+                    if picking {
+                        selection.toggle(&picks);
+                    } else {
+                        chosen.set(Some(number));
                     }
+                },
+                span { class: "poster",
+                    if let Some(art) = section.art.as_ref().filter(|a| !a.is_empty()) {
+                        img { src: "{art}", alt: "", loading: "lazy" }
+                    } else {
+                        span { class: "stand-in", "{title}" }
+                    }
+                    if picking {
+                        span { class: "mark", Svg { icon: Icon::Check } }
+                    }
+                    if left > 0 {
+                        span { class: "badge", title: "Episodes to watch", "{left}" }
+                    } else {
+                        span { class: "badge tick", role: "img", "aria-label": "Watched", Svg { icon: Icon::Check } }
+                    }
+                }
+                span { class: "caption",
+                    strong { "{title}" }
+                    small { if count == 1 { "1 episode" } else { "{count} episodes" } }
                 }
             }
         }

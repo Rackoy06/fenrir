@@ -337,6 +337,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/items/{id}/progress", put(set_progress))
         .route("/api/items/{id}/file", get(file_info))
         .route("/api/preferences", get(preferences).put(save_preferences))
+        .route("/api/watched", post(mark))
         .route("/api/items/{id}/ticket", post(ticket))
         .route("/api/stream/{ticket}", get(stream))
         .route("/api/items/{id}/play", post(start_playing))
@@ -1402,6 +1403,55 @@ async fn set_progress(
             body.duration_ms.max(0)
         ],
     )?;
+    tx.commit()?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Marks many at once, for someone moving over from another server. Only what
+/// the viewer is shown is touched, so hidden filler stays as it was.
+async fn mark(State(app): State<Shared>, user: User, Json(body): Json<Marks>) -> Reply<StatusCode> {
+    const SHOW: &str = "COALESCE(m.show, i.series)";
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    let mut ids = std::collections::BTreeSet::new();
+    {
+        let mut one = tx.prepare(&format!("SELECT i.id {ITEMS} AND {VISIBLE} AND i.id = ?2"))?;
+        for item in &body.items {
+            for id in one.query_map(params![user.id, item], |r| r.get::<_, i64>(0))? {
+                ids.insert(id?);
+            }
+        }
+        let mut show = tx.prepare(&format!(
+            "SELECT i.id {ITEMS} AND {VISIBLE} AND i.library_id = ?2 AND {SHOW} = ?3"
+        ))?;
+        for name in &body.shows {
+            let found = params![user.id, name.library, name.series];
+            for id in show.query_map(found, |r| r.get::<_, i64>(0))? {
+                ids.insert(id?);
+            }
+        }
+    }
+    let now = now_ms();
+    for id in ids {
+        if body.watched {
+            tx.execute(
+                "INSERT INTO watched (user_id, item_id, watched, updated_at) VALUES (?1, ?2, 1, ?3)
+                 ON CONFLICT DO UPDATE SET watched = 1, updated_at = excluded.updated_at",
+                params![user.id, id, now],
+            )?;
+        } else {
+            // As if never started.
+            tx.execute(
+                "DELETE FROM watched WHERE user_id = ?1 AND item_id = ?2",
+                params![user.id, id],
+            )?;
+        }
+        tx.execute(
+            "DELETE FROM resume WHERE user_id = ?1 AND edition_id IN
+                 (SELECT edition_id FROM edition_items WHERE item_id = ?2)",
+            params![user.id, id],
+        )?;
+    }
     tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
 }

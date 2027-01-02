@@ -3,6 +3,7 @@
 use crate::api::Api;
 use crate::icons::{Icon, Svg};
 use crate::page::{self, Action, Menu, Nav};
+use crate::select::{self, Pick, Selection};
 use dioxus::prelude::*;
 use fenrir_client::focus::{self, Direction, Rect};
 use fenrir_domain::api::*;
@@ -152,6 +153,10 @@ fn Tile(
     let item = use_memo(use_reactive!(|item| item));
     let shown = item();
     let is_show = shown.episodes > 0;
+    let selection = use_context::<Selection>();
+    select::use_shown(vec![Pick::of(&shown)]);
+    let picking = (selection.on)();
+    let picked = picking && selection.has(&[Pick::of(&shown)]);
     let title = shown.title.clone();
     let done = (shown.position_ms * 100 / shown.duration_ms.max(1)).clamp(2, 100);
     // Under the title: which episode, or the year.
@@ -203,7 +208,8 @@ fn Tile(
     rsx! {
         div { class: if continuing { "cell continuing" } else { "cell" },
             button {
-                class: "tile",
+                class: if picked { "tile picked" } else { "tile" },
+                "aria-pressed": if picking { "{picked}" },
                 onmounted: move |event| async move {
                     tiles.write().insert(index, event.data());
                     // Returning to the grid restores the same tile.
@@ -214,13 +220,20 @@ fn Tile(
                 onfocus: move |_| last_focus.set(index),
                 onclick: move |_| {
                     last_focus.set(index);
-                    nav.open(item());
+                    if picking {
+                        selection.toggle(&[Pick::of(&item())]);
+                    } else {
+                        nav.open(item());
+                    }
                 },
                 span { class: "poster",
                     if let Some(poster) = &shown.poster {
                         img { src: api().artwork(poster), alt: "", loading: "lazy" }
                     } else {
                         span { class: "stand-in", "{title}" }
+                    }
+                    if picking {
+                        span { class: "mark", Svg { icon: Icon::Check } }
                     }
                     // Top corner, as in Plex: episodes left to watch, or a tick.
                     if is_show && shown.unwatched > 0 {
@@ -246,6 +259,7 @@ fn Tile(
                     }
                 }
             }
+            if !picking {
             div { class: "over",
             button { class: "quick", "aria-label": "Play {shown.title}", onclick: play, Svg { icon: Icon::Play } }
             if has_menu {
@@ -272,6 +286,7 @@ fn Tile(
                         }
                     },
                 }
+            }
             }
             }
         }

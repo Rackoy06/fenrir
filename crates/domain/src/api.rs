@@ -234,6 +234,22 @@ pub struct DetailsEdit {
     pub overview: String,
 }
 
+/// Several things marked watched or unwatched together.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Marks {
+    /// Films and episodes.
+    pub items: Vec<i64>,
+    /// Whole shows: every episode this viewer is shown.
+    pub shows: Vec<ShowName>,
+    pub watched: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ShowName {
+    pub library: i64,
+    pub series: String,
+}
+
 /// One viewer's own choices, kept by the server.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Preferences {

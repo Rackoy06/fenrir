@@ -214,8 +214,23 @@ async function shoko(page) {
   await page.locator(".seasons button", { hasText: "Comet II" }).click();
   await page.locator(".tile", { hasText: "Orbit" }).waitFor();
   ok("series: a season opens to its episodes", (await page.locator(".tile", { hasText: "Launch" }).count()) === 0);
+  await page.screenshot({ path: `${shots}/web-season-open.png` });
   await page.getByRole("button", { name: "All seasons" }).click();
   await page.locator(".seasons .cell").nth(1).waitFor();
+  // Several marked at once, and back again.
+  const select = async (watched) => {
+    await page.getByRole("button", { name: "Select", exact: true }).click();
+    await page.getByRole("button", { name: "Select all" }).click();
+    if (watched) await page.screenshot({ path: `${shots}/web-select.png` });
+    await page.getByRole("button", { name: watched ? "Mark watched" : "Mark unwatched" }).click();
+    await page.getByRole("toolbar", { name: "Selected" }).waitFor({ state: "detached" });
+  };
+  await select(true);
+  await page.waitForFunction(() => document.querySelectorAll(".seasons .badge.tick").length === 2);
+  ok("select: every season can be marked watched at once", true);
+  await select(false);
+  await page.waitForFunction(() => document.querySelectorAll(".seasons .badge.tick").length === 0);
+  ok("select: and marked unwatched again", true);
   await nav.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Expanded" }).click();
   ok("series: the view can be chosen in Settings", true);

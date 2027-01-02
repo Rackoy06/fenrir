@@ -11,7 +11,7 @@ use crate::tmdb::Kind;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const SITE: &str = "https://www.animefillerlist.com";
@@ -317,7 +317,34 @@ pub(crate) async fn update_from(app: &App, site: &str, library: i64) {
     }
 }
 
-/// Every anime library, away from whoever asked.
+/// Saves the list of every show on the site, so that one added later has its
+/// list already, whether or not the site is still there by then.
+async fn copy_all(app: &App, site: &str) {
+    // One copy at a time; the site is slow to ask.
+    static COPYING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+    if site.is_empty() || !wanted(app) {
+        return;
+    }
+    let Ok(_one) = COPYING.try_lock() else {
+        return;
+    };
+    let Some(listed) = findings(app, site, "/shows", read_index).await else {
+        return;
+    };
+    let mut failed = 0;
+    for slug in listed.into_values().collect::<BTreeSet<_>>() {
+        // A site that has stopped answering is left until tomorrow.
+        if failed == 20 || !wanted(app) {
+            break;
+        }
+        match findings(app, site, &format!("/shows/{slug}"), read_show).await {
+            Some(_) => failed = 0,
+            None => failed += 1,
+        }
+    }
+}
+
+/// Every anime library, then the rest of the site, away from whoever asked.
 pub fn update_all(app: &Shared) {
     let app = app.clone();
     tokio::spawn(async move {
@@ -330,6 +357,7 @@ pub fn update_all(app: &Shared) {
         for library in libraries {
             update(&app, library).await;
         }
+        copy_all(&app, &app.tmdb.filler).await;
     });
 }
 

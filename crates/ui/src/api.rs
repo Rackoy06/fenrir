@@ -150,6 +150,11 @@ impl Api {
         Ok(at.and_then(|at| episodes.into_iter().nth(at + 1)))
     }
 
+    pub async fn mark(&self, marks: &Marks) -> Result<(), String> {
+        let path = "/api/watched".into();
+        self.change(Method::POST, path, Some(marks)).await
+    }
+
     pub async fn preferences(&self) -> Result<Preferences, String> {
         self.json(Method::GET, "/api/preferences", None::<&()>)
             .await

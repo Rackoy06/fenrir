@@ -679,7 +679,12 @@ async fn fake_tmdb() -> String {
         let path = request.uri().path();
         // And the filler list site, where the second episode of Show is filler.
         if path == "/afl/shows" {
-            return r#"<li><a href="/shows/the-show">The Show</a></li>"#.into_response();
+            return r#"<li><a href="/shows/the-show">The Show</a></li>
+                <li><a href="/shows/not-here">Not Here Yet</a></li>"#
+                .into_response();
+        }
+        if path == "/afl/shows/not-here" {
+            return r#"<tr class="filler odd" id="eps-1"></tr>"#.into_response();
         }
         if path == "/afl/shows/the-show" {
             return r#"<tr class="manga_canon odd" id="eps-1"></tr>
@@ -1232,6 +1237,33 @@ async fn filler_is_hidden_only_for_who_asks() {
         tokio::time::sleep(std::time::Duration::from_millis(10)).await;
     }
     assert_eq!(titles().await, ["Zebra"]);
+
+    // A show that is not in the library yet has its list saved all the same.
+    let saved = || {
+        s.app
+            .db()
+            .query_row(
+                "SELECT COUNT(*) FROM filler_lists WHERE path = '/shows/not-here'",
+                [],
+                |r| r.get::<_, i64>(0),
+            )
+            .unwrap()
+    };
+    for _ in 0..500 {
+        if saved() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(saved(), 1);
+
+    // Marking the whole show leaves the hidden episode alone.
+    let items = s.items(&token).await;
+    let show = json!({ "library": items[0]["library_id"], "series": "Show" });
+    let marks = |watched: bool| json!({ "items": [], "shows": [show], "watched": watched });
+    let (status, _) = s.call("POST", "/api/watched", &token, marks(true)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(s.items(&token).await[0]["watched"], true);
 
     // Showing it again brings it back, still unwatched.
     s.call("PUT", "/api/preferences", &token, hide(false)).await;

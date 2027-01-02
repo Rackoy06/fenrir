@@ -8,6 +8,7 @@ mod icons;
 mod page;
 mod player;
 mod seasons;
+mod select;
 mod session;
 mod settings;
 mod theme;
@@ -419,9 +420,20 @@ fn Home(
         libraries.restart();
         items.restart();
     };
+    let selection = select::Selection::provide();
+    // Going somewhere else gives up what was picked.
+    use_effect(move || {
+        let _ = (view(), tab(), search(), nav.show.read(), nav.opened.read());
+        selection.end();
+    });
 
     rsx! {
         main { class: "home",
+            onkeydown: move |e: KeyboardEvent| {
+                if e.key() == Key::Escape && *selection.on.peek() {
+                    selection.end();
+                }
+            },
             aside { class: "sidebar",
                 // The name is the way home.
                 h1 {
@@ -585,6 +597,21 @@ fn Home(
                                     "Unwatched only"
                                 }
                             }
+                            if tab() != Tab::Collections {
+                                button {
+                                    class: "quiet",
+                                    "aria-pressed": "{selection.on}",
+                                    onclick: move |_| {
+                                        if *selection.on.peek() {
+                                            selection.end();
+                                        } else {
+                                            let mut on = selection.on;
+                                            on.set(true);
+                                        }
+                                    },
+                                    "Select"
+                                }
+                            }
                             // Everything in this library at once.
                             if let (true, None, Some(library)) = (is_admin && !searching, show(), &chosen) {
                                 Menu {
@@ -687,6 +714,9 @@ fn Home(
                         }
                         Some((shown, Err(e))) if shown.0 == current => rsx! { p { class: "error", "{e}" } },
                         _ => rsx! { p { "Loading…" } },
+                    }
+                    if (selection.on)() {
+                        select::Bar { api: api_signal(), on_change: changed }
                     }
                     if let Some((library, name)) = show() {
                         {rsx! { div { key: "{library}/{name}",
