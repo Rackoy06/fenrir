@@ -402,10 +402,15 @@ impl Index {
         if let Some(named) = self.files.get(&played.file) {
             // One file may hold several episodes, told apart by their numbers.
             let place = played.season.zip(played.episode);
-            // A file of the same name numbered otherwise is something else.
+            // A file of the same name numbered otherwise is something else, unless
+            // its size is the same too: then it is one file holding several
+            // episodes, which is listed here once, under the first.
             let here: Vec<&Here> = named
                 .iter()
-                .filter(|h| h.place.is_none() || place.is_none() || h.place == place)
+                .filter(|h| {
+                    let same = played.size > 0 && h.size == played.size;
+                    same || h.place.is_none() || place.is_none() || h.place == place
+                })
                 // Nor, unless the sizes agree, is one from another show.
                 .filter(|h| {
                     let show = played.show.as_deref().map(plain);
@@ -606,6 +611,31 @@ async fn import(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_episode_of_a_shared_file_finds_it() {
+        let mut index = Index::default();
+        index.files.insert(
+            "friends - s09e23-e24.mkv".into(),
+            vec![Here {
+                item: 7,
+                size: 4000,
+                place: Some((9, 23)),
+                show: Some("friends".into()),
+            }],
+        );
+        let second = |size| Played {
+            show: Some("Friends".into()),
+            season: Some(9),
+            episode: Some(24),
+            file: "friends - s09e23-e24.mkv".into(),
+            size,
+            ..Played::default()
+        };
+        assert_eq!(index.find(&second(4000)), Some(7));
+        // A file of another size is not the same one.
+        assert_eq!(index.find(&second(5000)), None);
+    }
 
     #[test]
     fn dates_are_read_and_names_compared_loosely() {
