@@ -238,6 +238,11 @@ impl Api {
         self.change(Method::DELETE, path, None::<&()>).await
     }
 
+    pub async fn import(&self, request: &ImportRequest) -> Result<ImportReport, String> {
+        let path = "/api/import";
+        self.json(Method::POST, path, Some(request)).await
+    }
+
     pub async fn segments(&self, item: i64) -> Result<Vec<Segment>, String> {
         let path = format!("/api/items/{item}/segments");
         self.json(Method::GET, &path, None::<&()>).await

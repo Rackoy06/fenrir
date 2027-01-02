@@ -7,6 +7,7 @@ mod db;
 mod encoder;
 mod filler;
 mod fingerprint;
+mod import;
 mod metadata;
 mod play;
 mod scan;

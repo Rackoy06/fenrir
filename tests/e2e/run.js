@@ -466,6 +466,17 @@ async function browser_(browser) {
   await page.getByRole("button", { name: "Download" }).first().click();
   ok("dashboard: a backup can be made and downloaded", /^fenrir-manual-\d+\.db$/.test((await saved).suggestedFilename()));
   await page.screenshot({ path: `${shots}/web-dashboard.png`, fullPage: true });
+  await page.getByLabel("Address").fill(SHOKO.replace(/shoko$/, "plex"));
+  await page.getByLabel("Plex token").fill("synthetic-plex-token");
+  await page.getByRole("button", { name: "See what would change" }).click();
+  await page.getByText("1 to mark watched and 0 places").waitFor();
+  await page.getByRole("button", { name: "Bring them over" }).click();
+  await page.getByText("Done: 1 marked watched").waitFor();
+  ok("import: watch history is shown first, then brought over", true);
+  await page.screenshot({ path: `${shots}/web-import.png`, fullPage: true });
+  // Put it back: later checks count what is unwatched.
+  const bars = (await (await call(page, "GET", "/items?search=Colour")).json()).items[0];
+  await call(page, "PUT", `/items/${bars.id}/progress`, { position_ms: 0, watched: false });
   await nav.filter({ hasText: "TV" }).click();
   await openShow(page);
 

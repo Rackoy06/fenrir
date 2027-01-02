@@ -610,3 +610,44 @@ pub struct Dashboard {
     /// A copy is waiting to be restored at the next start.
     pub restore_waiting: bool,
 }
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ImportSource {
+    #[default]
+    Plex,
+    Jellyfin,
+}
+
+/// Where to read watch history from. The address and token are not kept.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ImportRequest {
+    pub source: ImportSource,
+    pub url: String,
+    /// A Plex token, or a Jellyfin API key.
+    pub token: String,
+    /// Jellyfin only: whose history.
+    #[serde(default)]
+    pub user: String,
+    /// The Fenrir account that receives it.
+    pub into: i64,
+    /// Without this nothing changes; the report says what would.
+    #[serde(default)]
+    pub apply: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImportReport {
+    /// Titles the other server says were played.
+    pub found: i64,
+    /// To be, or now, marked watched.
+    pub watched: i64,
+    /// To be, or now, given a place to resume from.
+    pub positions: i64,
+    /// Already as new or newer here.
+    pub unchanged: i64,
+    pub unmatched: i64,
+    /// Some of those without a match here.
+    pub missing: Vec<String>,
+    pub applied: bool,
+}

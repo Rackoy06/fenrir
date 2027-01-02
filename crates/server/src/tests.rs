@@ -855,6 +855,102 @@ async fn the_dashboard_shows_viewers_and_backups_can_be_restored() {
     assert_eq!(count("SELECT COUNT(*) FROM users"), 1);
 }
 
+/// A stand-in for Plex and Jellyfin, holding the same history two ways.
+async fn other_servers() -> String {
+    use axum::extract::Request;
+    use axum::response::IntoResponse;
+    let handler = |request: Request| async move {
+        let headers = request.headers();
+        let sent = headers
+            .get("x-plex-token")
+            .or_else(|| headers.get("authorization"));
+        if !sent.is_some_and(|v| v.to_str().unwrap_or("").contains("secret")) {
+            return StatusCode::UNAUTHORIZED.into_response();
+        }
+        let reply = match request.uri().path() {
+            "/library/sections" => json!({"MediaContainer": {"Directory": [
+                {"key": "1", "type": "movie"}]}}),
+            "/library/sections/1/all" => json!({"MediaContainer": {"Metadata": [
+                {"title": "Seen", "viewCount": 2, "lastViewedAt": 1700000000,
+                 "Media": [{"Part": [{"file": "/plex/films/Seen Film (1999).mkv", "size": 4}]}]},
+                {"title": "Half", "viewOffset": 90000, "lastViewedAt": 1700000100,
+                 "Media": [{"Part": [{"file": "/plex/films/Half Film (2001).mkv", "size": 4}]}]},
+                {"title": "Gone", "viewCount": 1, "year": 1980,
+                 "Media": [{"Part": [{"file": "/plex/films/Gone.mkv", "size": 9}]}]},
+                {"title": "Never played",
+                 "Media": [{"Part": [{"file": "/plex/films/Other.mkv", "size": 4}]}]}]}}),
+            "/Users" => json!([{"Id": "u1", "Name": "Harri"}]),
+            "/Items" => json!({"Items": [
+                {"Name": "Half", "Path": "/jf/Half Film (2001).mkv",
+                 "UserData": {"Played": true, "PlaybackPositionTicks": 0,
+                              "LastPlayedDate": "2030-01-01T00:00:00Z"}}]}),
+            _ => return StatusCode::NOT_FOUND.into_response(),
+        };
+        axum::Json(reply).into_response()
+    };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, Router::new().fallback(handler)).await });
+    address
+}
+
+#[tokio::test]
+async fn watch_history_is_brought_over_without_undoing_anything() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("Seen Film (1999).mkv", b"seen");
+    s.write("Half Film (2001).mkv", b"half");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let url = other_servers().await;
+    let me = s.call("GET", "/api/users", &token, Value::Null).await.1[0]["id"].clone();
+    let ask = |source: &str, token_sent: &str, apply: bool| {
+        json!({"source": source, "url": url, "token": token_sent, "user": "harri",
+               "into": me, "apply": apply})
+    };
+    let import = |body: Value| async { s.call("POST", "/api/import", &token, body).await };
+
+    let (status, _) = import(ask("plex", "wrong", false)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Looking changes nothing.
+    let (status, seen) = import(ask("plex", "secret", false)).await;
+    assert_eq!(status, StatusCode::OK, "{seen}");
+    assert_eq!(
+        (
+            &seen["found"],
+            &seen["watched"],
+            &seen["positions"],
+            &seen["unmatched"]
+        ),
+        (&json!(3), &json!(1), &json!(1), &json!(1)),
+        "{seen}"
+    );
+    assert_eq!(seen["missing"], json!(["Gone (1980)"]));
+    assert!(s.items(&token).await.iter().all(|i| i["watched"] == false));
+
+    import(ask("plex", "secret", true)).await;
+    let items = s.items(&token).await;
+    let of = |name: &str| {
+        items
+            .iter()
+            .find(|i| i["title"].as_str().unwrap().contains(name))
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(of("Seen")["watched"], true);
+    assert_eq!(of("Half")["position_ms"], 90000);
+    // A second time there is nothing new.
+    let (_, again) = import(ask("plex", "secret", true)).await;
+    assert_eq!(again["unchanged"], 2, "{again}");
+
+    // Finished later on Jellyfin: that newer answer is taken.
+    let (_, done) = import(ask("jellyfin", "secret", true)).await;
+    assert_eq!(done["watched"], 1, "{done}");
+    let half = s.items(&token).await;
+    assert!(half.iter().all(|i| i["watched"] == true), "{half:?}");
+}
+
 /// Stands in for TMDB, answering only with the names used below.
 async fn fake_tmdb() -> String {
     use axum::extract::{Query, Request};

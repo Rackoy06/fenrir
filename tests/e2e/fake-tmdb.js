@@ -90,6 +90,17 @@ http
       response.end(JSON.stringify(url.pathname === "/tvdb/login" ? { data: { token: "test" } } : { data: [] }));
       return;
     }
+    // Plex, with one film seen, for bringing history over.
+    if (url.pathname.startsWith("/plex/")) {
+      response.setHeader("content-type", "application/json");
+      const seen = { title: "Colour Bars", viewCount: 1, Media: [{ Part: [{ file: "/films/Colour Bars.webm", size: 1 }] }] };
+      const replies = {
+        "/plex/library/sections": { MediaContainer: { Directory: [{ key: "1", type: "movie" }] } },
+        "/plex/library/sections/1/all": { MediaContainer: { Metadata: [seen] } },
+      };
+      response.end(JSON.stringify(replies[url.pathname] ?? {}));
+      return;
+    }
     if (url.pathname.startsWith("/shoko/")) {
       const reply = shoko[url.pathname.slice("/shoko".length)];
       response.writeHead(reply ? 200 : 404, { "content-type": "application/json" });

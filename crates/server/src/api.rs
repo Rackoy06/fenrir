@@ -396,6 +396,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .merge(shoko::routes())
         .merge(crate::accounts::routes())
         .merge(crate::dashboard::routes())
+        .merge(crate::import::routes())
         .merge(crate::segments::routes())
         .with_state(app);
     let router = match web_dir {

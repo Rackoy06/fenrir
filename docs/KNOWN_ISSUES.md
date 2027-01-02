@@ -83,3 +83,8 @@
   that disk is the only copy.
 - "Now playing" is what players report. One that is closed without saying so
   stays listed for five minutes.
+- Bringing history over from Plex or Jellyfin is tested against stand-ins, not
+  real servers. Titles are matched by file name, then by show, season and
+  episode, or by film name and year; anything ambiguous is left alone. A Plex
+  token carries the history of the person it belongs to. Ratings, playlists and
+  collections are not brought over.
