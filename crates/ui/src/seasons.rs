@@ -35,8 +35,15 @@ fn glide(season: usize) {
         "let moved = false;
          for (const e of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
              addEventListener(e, () => moved = true, {{ once: true, passive: true }});
-         setTimeout(() => {{
-             if (!moved) document.getElementById('season-{season}')?.scrollIntoView({{ behavior: 'smooth' }});
+         setTimeout(async () => {{
+             // Seasons take their true height as they come into view, which
+             // moves the one being headed for, so aim again until it is there.
+             for (let tries = 0; tries < 4 && !moved; tries++) {{
+                 const to = document.getElementById('season-{season}');
+                 if (!to || (tries && Math.abs(to.getBoundingClientRect().top - 16) < 24)) return;
+                 to.scrollIntoView({{ behavior: 'smooth' }});
+                 await new Promise((r) => setTimeout(r, 700));
+             }}
          }}, 450);"
     ));
 }
@@ -81,6 +88,7 @@ pub fn Seasons(
         return rsx! {
             div {
                 onmounted: move |_| {
+                    document::eval(include_str!("ahead.js"));
                     if arrived && let Some(at) = at.filter(|at| *at > 0) {
                         glide(at);
                     }

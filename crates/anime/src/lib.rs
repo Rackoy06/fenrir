@@ -1,7 +1,7 @@
 //! Maps Shoko groups onto series with seasons.
 //!
-//! Reimplements the rules of `GroupMappingHelper` from ShokoRelay's
-//! `shoko-groups` branch (GPL-3.0, natyusha and fork contributors).
+//! One season per series in Shoko's order: the owner's own grouping rules,
+//! first written for a Plex plugin.
 
 use std::collections::{HashMap, HashSet};
 

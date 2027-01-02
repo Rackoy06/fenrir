@@ -17,5 +17,10 @@ Free and open source.
 | `crates/domain`, `crates/client`, `crates/ui` | [MPL-2.0](LICENSE-MPL-2.0) |
 | Everything else in this repository | GPL-3.0-or-later |
 
-The anime grouping rules are reimplemented from
-[Shoko Relay](https://github.com/natyusha/ShokoRelay) (GPL-3.0).
+## Credits
+
+- This product uses the TMDB API but is not endorsed or certified by
+  [TMDB](https://www.themoviedb.org/).
+- Metadata provided by [TheTVDB](https://thetvdb.com). Please consider adding
+  missing information or [subscribing](https://thetvdb.com/subscribe).
+- Anime filler lists from [Anime Filler List](https://www.animefillerlist.com/).

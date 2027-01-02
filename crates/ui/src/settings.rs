@@ -193,18 +193,24 @@ fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
     };
     rsx! {
         h3 { "Browsing" }
-        div { class: "panel",
-            div { class: "row",
-                span { "Series view" }
+        div { class: "panel settings-list",
+            div { class: "setting",
+                div {
+                    span { "Series view" }
+                    small {
+                        if compact() { "A poster for each season, opening to its episodes." } else { "Every season down the page, opening at the one you are on." }
+                    }
+                }
                 div { class: "tabs", role: "group", "aria-label": "Series view",
                     button { r#type: "button", "aria-pressed": "{!compact()}", onclick: move |_| layout(false), "Expanded" }
                     button { r#type: "button", "aria-pressed": "{compact()}", onclick: move |_| layout(true), "Compact" }
                 }
-                small { class: "hint",
-                    if compact() { "A poster for each season, opening to its episodes." } else { "Every season down the page, opening at the one you are on." }
-                }
             }
-            label { class: "switch",
+            label { class: "setting",
+                div {
+                    span { "Smooth switching" }
+                    small { "Screens ease in rather than simply appearing." }
+                }
                 input {
                     r#type: "checkbox",
                     checked: smooth(),
@@ -213,9 +219,12 @@ fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
                         smooth.set(e.checked());
                     },
                 }
-                "Smooth switching"
             }
-            label { class: "switch",
+            label { class: "setting",
+                div {
+                    span { "Hide anime filler" }
+                    small { "Only for you; episodes that mix filler with the story stay. Filler lists from animefillerlist.com." }
+                }
                 input {
                     r#type: "checkbox",
                     checked: hide,
@@ -225,12 +234,6 @@ fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
                         choices.restart();
                         on_change.call(());
                     },
-                }
-                "Hide anime filler"
-            }
-            if hide {
-                p { class: "hint",
-                    "Only for you. Episodes that mix filler with the story stay. The first lists take a little while to arrive. Filler lists from animefillerlist.com."
                 }
             }
         }
@@ -361,11 +364,7 @@ fn Metadata(api: Api, on_change: EventHandler<()>) -> Element {
                 small { "This product uses the TMDB API but is not endorsed or certified by TMDB." }
             }
             if status().is_some_and(|s| s.is_ok_and(|s| s.tvdb)) {
-                p { class: "attribution",
-                    small {
-                        "Metadata for some shows is provided by TheTVDB (thetvdb.com). Please consider adding missing information or subscribing."
-                    }
-                }
+                crate::credit::Tvdb {}
             }
         }
     }

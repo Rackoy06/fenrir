@@ -746,6 +746,8 @@ async fn details(
     };
     Ok(Json(Details {
         season_posters,
+        // TheTVDB's entries are kept under negative numbers.
+        tvdb: stored.tmdb_id.is_some_and(|id| id < 0),
         kind: subject.kind().into(),
         matched: stored.tmdb_id.is_some(),
         title: stored.title.unwrap_or_else(|| name.clone()),

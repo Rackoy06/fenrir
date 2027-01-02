@@ -217,6 +217,9 @@ pub struct Details {
     /// A show's seasons that have a poster of their own, by number.
     #[serde(default)]
     pub season_posters: Vec<(i64, String)>,
+    /// Whether this came from TheTVDB, which asks to be credited beside it.
+    #[serde(default)]
+    pub tvdb: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

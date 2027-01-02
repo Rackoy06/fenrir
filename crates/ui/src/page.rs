@@ -334,6 +334,9 @@ pub fn Info(
                 }
                 if !found.overview.is_empty() {
                     p { class: "overview", "{found.overview}" }
+                    if found.tvdb {
+                        crate::credit::Tvdb {}
+                    }
                 }
                 if let Some(id) = target().item {
                     FileFacts { api: api(), item: id }

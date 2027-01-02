@@ -12,7 +12,7 @@ Status words used here: **checked** (read from the primary source), **reported**
 | Swiftfin | MPL-2.0 | Reference for Apple TV playback behaviour. |
 | intro-skipper | GPL-3.0 | Reference for chromaprint-based segment detection. |
 | Shokofin, ShokoServer | MIT | Reference for the Shoko REST and SignalR APIs. |
-| ShokoRelay (user's fork, `shoko-groups`) | GPL-3.0 | Grouping rules reimplemented in `fenrir-anime`, with attribution. |
+| ShokoRelay (user's fork, `shoko-groups`) | GPL-3.0 | Grouping rules (the owner's own addition to the fork) reimplemented in `fenrir-anime`. |
 | libass | ISC | Subtitle rendering. |
 | mpv / libmpv | GPL by default, LGPL build option | Desktop player. Ship only an LGPL build, or keep it a separate process. |
 | Dioxus | Apache-2.0 / MIT | UI candidate. |

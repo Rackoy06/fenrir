@@ -3,6 +3,7 @@
 
 mod api;
 mod brand;
+mod credit;
 mod grid;
 mod icons;
 mod page;

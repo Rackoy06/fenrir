@@ -87,10 +87,15 @@ pub fn Shelves(
     rsx! {
         div { class: if wide { "shelves wide" } else { "shelves" }, onkeydown,
             for (number, (first, section)) in numbered.into_iter().enumerate() {
+                // A guess at how tall the season is until it is first drawn.
+                {
+                let tall = section.items.len().div_ceil(5) * 13 + 3;
+                rsx! {
                 div {
                     key: "{number}-{section.title:?}",
                     id: "season-{number}",
                     class: if section.art.is_some() { "shelf beside" } else { "shelf" },
+                    style: if section.art.is_some() { "contain-intrinsic-size: auto {tall}rem" },
                     match section.art.as_deref() {
                         Some("") => rsx! { span { class: "season-art" } },
                         Some(art) => rsx! { img { class: "season-art", src: "{art}", alt: "", loading: "lazy" } },
@@ -121,6 +126,8 @@ pub fn Shelves(
                             }
                         }
                     }
+                }
+                }
                 }
             }
         }

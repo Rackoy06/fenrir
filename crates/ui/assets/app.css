@@ -69,6 +69,11 @@ nav button[aria-current="page"] { background: var(--raised); color: var(--fg); f
 .row .grow { flex: 1 1 12rem; }
 .toolbar { gap: .8rem; margin-bottom: 1.2rem; padding-bottom: .9rem; border-bottom: 1px solid var(--line); }
 .toolbar + .grid, .toolbar + .shelf .grid { margin-top: 0; }
+/* A long show is drawn only where it can be seen. */
+.shelf.beside, .shelf.beside .grid > .cell { content-visibility: auto; }
+.shelf.beside .grid > .cell { contain-intrinsic-size: auto 16rem auto 13rem; }
+/* What is drawn that way is clipped at its edge, so focus is shown inside. */
+.shelf.beside button.tile:focus-visible .poster { outline-offset: -3px; }
 /* A season with its poster beside it. */
 .shelf.beside { display: grid; grid-template-columns: 11rem 1fr; column-gap: 1.4rem; align-items: start; scroll-margin-top: 1rem; }
 .season-art { display: block; grid-row: 1 / span 2; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: .35rem; background: var(--surface); position: sticky; top: 1rem; margin-top: .2rem; }
@@ -137,6 +142,9 @@ button.quick { position: absolute; top: 50%; left: 50%; translate: -50% -50%; wi
 .season-head { display: flex; align-items: center; gap: .3rem; margin: 1.2rem 0 .8rem -.6rem; }
 .season-head h3 { margin: 0; font-size: 1.2rem; }
 
+.credit { font-size: .85rem; color: var(--dim); }
+.credit a { color: inherit; text-decoration: underline; }
+
 /* Menus */
 .menu { position: relative; display: inline-flex; }
 /* Shown in the top layer and placed by script, so nothing cuts them off. */
@@ -184,6 +192,14 @@ button[aria-pressed="true"] .swatch { outline: 2px solid var(--fg); outline-offs
 input[type="color"] { width: 2.6rem; min-height: 2rem; height: 2rem; padding: .15rem; cursor: pointer; }
 .share { width: 100%; margin-bottom: .6rem; }
 .settings { max-width: 46rem; }
+/* One choice to a line: what it is on the left, its control on the right. */
+.settings-list { display: flex; flex-direction: column; padding-block: .3rem; }
+.setting { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1.5rem; padding: 1rem 0; }
+.setting + .setting { border-top: 1px solid var(--line); }
+.setting > div:first-child { display: flex; flex: 1 1 14rem; flex-direction: column; gap: .2rem; }
+.setting small { color: var(--dim); line-height: 1.45; }
+label.setting { flex-wrap: nowrap; cursor: pointer; }
+.setting input { flex-shrink: 0; }
 .settings > h2 { margin-bottom: 1.2rem; }
 .panel { background: var(--surface); border: 1px solid var(--line); border-radius: calc(var(--radius) + .2rem); padding: 1rem 1.2rem; margin-bottom: .7rem; }
 .panel.spread { display: flex; flex-wrap: wrap; gap: .8rem; align-items: center; justify-content: space-between; }
@@ -223,7 +239,9 @@ button.control:hover { background: #ffffff1f; filter: none; }
 button.control .icon { width: 1.5rem; height: 1.5rem; }
 button.control.main { width: 3.6rem; min-height: 3.6rem; background: #fff; color: #000; }
 button.control.main:hover { background: #ffffffd9; }
-button.control .step { position: absolute; top: 55%; left: 50%; translate: -50% -50%; font-size: .6rem; font-weight: 700; }
+/* The skip buttons: a ring large enough to hold its number, dead centre. */
+button.control .step { position: absolute; top: 50%; left: 50%; translate: -50% -50%; font-size: .7rem; font-weight: 700; line-height: 1; letter-spacing: -.02em; }
+button.control:has(.step) .icon { width: 2.4rem; height: 2.4rem; stroke-width: 1.4; }
 .timeline { display: flex; align-items: center; gap: .9rem; }
 .time { font-variant-numeric: tabular-nums; font-size: .9rem; color: #ffffffd9; min-width: 3.2rem; text-align: center; }
 .player input[type="range"] { appearance: none; -webkit-appearance: none; min-height: 1.6rem; padding: 0; margin: 0; border: 0; background: transparent; cursor: pointer; }
