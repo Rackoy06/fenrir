@@ -255,6 +255,35 @@ pub struct Person {
     /// The character played.
     pub role: String,
     pub photo: Option<String>,
+    /// TMDB's number for them, where the cast came from TMDB.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<i64>,
+}
+
+/// Someone in a cast, and what else they have been in.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersonPage {
+    pub name: String,
+    pub biography: String,
+    /// Dates as `1979-03-14`.
+    pub born: Option<String>,
+    pub died: Option<String>,
+    /// Now, or when they died.
+    pub age: Option<i64>,
+    pub birthplace: String,
+    pub photo: Option<String>,
+    /// Films and shows in this library that they are in.
+    pub here: Vec<Item>,
+    /// Their best known other work.
+    pub elsewhere: Vec<Work>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Work {
+    pub title: String,
+    pub year: Option<i64>,
+    pub role: String,
+    pub poster: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

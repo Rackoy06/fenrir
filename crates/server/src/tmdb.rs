@@ -123,6 +123,7 @@ fn cast(value: &Value) -> Vec<Person> {
                 name: p["name"].as_str()?.to_owned(),
                 role: text(p.get("character").unwrap_or(&p["roles"][0]["character"])),
                 photo: image_name(p["profile_path"].as_str().unwrap_or_default()),
+                id: p["id"].as_i64(),
             })
         })
         .collect()
@@ -185,6 +186,96 @@ fn found(value: &Value) -> Option<Found> {
             (name.to_owned(), poster.and_then(image_name))
         }),
     })
+}
+
+/// Someone as TMDB describes them.
+#[derive(Debug, Default)]
+pub struct Biography {
+    pub biography: String,
+    pub born: Option<String>,
+    pub died: Option<String>,
+    pub birthplace: String,
+    pub photo: Option<String>,
+    /// What they have acted in, best known first.
+    pub credits: Vec<Credit>,
+}
+
+#[derive(Debug)]
+pub struct Credit {
+    pub kind: Kind,
+    pub id: i64,
+    pub title: String,
+    pub year: Option<i64>,
+    pub role: String,
+    pub poster: Option<String>,
+    votes: i64,
+}
+
+/// Chat shows, news and reality television, where people appear as themselves.
+const NOT_ACTING: [i64; 3] = [10767, 10763, 10764];
+
+fn credit(value: &Value) -> Option<Credit> {
+    let kind = match value["media_type"].as_str()? {
+        "movie" => Kind::Movie,
+        "tv" => Kind::Tv,
+        _ => return None,
+    };
+    let role = value["character"].as_str().unwrap_or_default();
+    let themselves = ["Self", "Himself", "Herself", "Themselves"]
+        .iter()
+        .any(|word| role.starts_with(word));
+    let talk = value["genre_ids"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|g| g.as_i64().is_some_and(|g| NOT_ACTING.contains(&g)));
+    if themselves || talk {
+        return None;
+    }
+    let found = found(value)?;
+    Some(Credit {
+        kind,
+        id: found.id,
+        title: found.title,
+        year: found.year,
+        role: role.to_owned(),
+        poster: found.poster,
+        votes: value["vote_count"].as_i64().unwrap_or_default(),
+    })
+}
+
+fn biography(value: &Value) -> Biography {
+    let text = |key: &str| value[key].as_str().unwrap_or_default().to_owned();
+    let date = |key: &str| Some(text(key)).filter(|d| !d.is_empty());
+    let mut credits: Vec<Credit> = value["combined_credits"]["cast"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(credit)
+        .collect();
+    credits.sort_by_key(|c| -c.votes);
+    // Two parts in one thing are listed once.
+    let mut seen = std::collections::HashSet::new();
+    credits.retain(|c| seen.insert((c.kind == Kind::Tv, c.id)));
+    Biography {
+        biography: text("biography"),
+        born: date("birthday"),
+        died: date("deathday"),
+        birthplace: text("place_of_birth"),
+        photo: image_name(value["profile_path"].as_str().unwrap_or_default()),
+        credits,
+    }
+}
+
+/// Whether two names are the same person's, in either order, as Japanese names
+/// are written both ways.
+pub fn same_name(a: &str, b: &str) -> bool {
+    let words = |name: &str| {
+        let mut words: Vec<String> = name.split_whitespace().map(str::to_lowercase).collect();
+        words.sort();
+        words
+    };
+    words(a) == words(b)
 }
 
 pub struct Client {
@@ -318,6 +409,27 @@ impl Client {
         };
         let query = [("append_to_response", credits.to_owned())];
         Ok(self.get(&path, &query).await?.as_ref().and_then(found))
+    }
+
+    pub async fn person(&self, id: i64) -> Result<Option<Biography>, Error> {
+        let query = [("append_to_response", "combined_credits".to_owned())];
+        let reply = self.get(&format!("/person/{id}"), &query).await?;
+        Ok(reply.as_ref().map(biography))
+    }
+
+    /// TMDB's number for someone known only by name.
+    pub async fn find_person(&self, name: &str) -> Result<Option<i64>, Error> {
+        let query = [("query", name.to_owned())];
+        let reply = self
+            .get("/search/person", &query)
+            .await?
+            .unwrap_or_default();
+        Ok(reply["results"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|p| p["name"].as_str().is_some_and(|n| same_name(n, name)))
+            .and_then(|p| p["id"].as_i64()))
     }
 
     /// The episodes of one season, each with its number.
@@ -488,6 +600,28 @@ mod tests {
         assert_eq!(season_and_episode("Show 3x07"), Some((3, 7)));
         assert_eq!(season_and_episode("Film 1920x1080"), None);
         assert_eq!(season_and_episode("Movies2 e5"), None);
+    }
+
+    #[test]
+    fn a_person_is_listed_by_what_they_acted_in() {
+        let told = biography(&serde_json::json!({
+            "name": "Ann Example",
+            "birthday": "1980-05-01",
+            "deathday": null,
+            "combined_credits": { "cast": [
+                { "media_type": "movie", "id": 1, "title": "Small", "character": "A", "vote_count": 2 },
+                { "media_type": "tv", "id": 1, "name": "Big", "character": "B", "vote_count": 90 },
+                { "media_type": "tv", "id": 1, "name": "Big", "character": "C", "vote_count": 90 },
+                { "media_type": "tv", "id": 2, "name": "Chat", "genre_ids": [10767], "vote_count": 500 },
+                { "media_type": "movie", "id": 3, "title": "Making of", "character": "Self", "vote_count": 5 }
+            ] }
+        }));
+        let titles: Vec<&str> = told.credits.iter().map(|c| c.title.as_str()).collect();
+        assert_eq!(titles, ["Big", "Small"]);
+        assert_eq!(told.born.as_deref(), Some("1980-05-01"));
+        assert_eq!(told.died, None);
+        assert!(same_name("Hanazawa Kana", "kana hanazawa"));
+        assert!(!same_name("Ann Example", "Ann Other"));
     }
 
     #[test]

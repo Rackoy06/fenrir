@@ -101,6 +101,22 @@ async function metadata(page) {
   ok("details: the cast row has arrows", (await page.getByRole("button", { name: "Scroll Cast on" }).count()) === 1);
   await page.screenshot({ path: `${shots}/web-show.png` });
 
+  await page.getByRole("button", { name: /Ann Example/ }).click();
+  await page.getByText("Ann was made up for testing.").waitFor();
+  await page.getByText("Born 1 May 1980").waitFor();
+  await page.getByRole("heading", { name: "In your library" }).waitFor();
+  await page.getByRole("heading", { name: "Other films and shows" }).waitFor();
+  await page.getByText("Somewhere Else").waitFor();
+  ok("people: a cast member has a page with their other work", true);
+  await page.screenshot({ path: `${shots}/web-person.png`, fullPage: true });
+  await page.locator(".cell", { hasText: "Aurora Test" }).getByRole("button").click();
+  await page.getByText("A made-up show for testing.").waitFor();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByText("Ann was made up for testing.").waitFor();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await page.getByText("A made-up show for testing.").waitFor();
+  ok("people: Back returns through the person to the show", true);
+
   await page.locator(".tile", { hasText: "Episode 3" }).locator("strong").click();
   await page.getByText("The third episode.").waitFor();
   await page.getByRole("heading", { name: "More from this season" }).waitFor();

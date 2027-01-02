@@ -9,6 +9,7 @@ mod dashboard;
 mod grid;
 mod icons;
 mod page;
+mod person;
 mod player;
 mod playlists;
 mod scores;
@@ -113,6 +114,7 @@ fn app() -> Element {
     let tab = use_signal(|| Tab::All);
     let nav = Nav {
         playing,
+        person: use_signal(|| None),
         opened: use_signal(|| None::<Item>),
         show: use_signal(|| None::<(i64, String)>),
         season: use_signal(|| None),
@@ -353,6 +355,7 @@ fn Home(
     let mut search = use_signal(String::new);
     let mut show = nav.show;
     let mut opened = nav.opened;
+    let mut person = nav.person;
     let mut last_focus = nav.last_focus;
     let mut trail = nav.trail;
     let mut sort = use_signal(|| session::load_choice("sort").unwrap_or_else(|| "title".into()));
@@ -425,6 +428,7 @@ fn Home(
         search.set(String::new());
         show.set(None);
         opened.set(None);
+        person.set(None);
         trail.write().clear();
         tab.set(Tab::All);
         last_focus.set(0);
@@ -442,6 +446,7 @@ fn Home(
     // Going somewhere else gives up what was picked.
     use_effect(move || {
         let _ = (view(), tab(), search(), nav.show.read(), nav.opened.read());
+        let _ = nav.person.read();
         selection.end();
     });
 
@@ -466,6 +471,7 @@ fn Home(
                     value: "{search}",
                     oninput: move |e| {
                         opened.set(None);
+                        person.set(None);
                         show.set(None);
                         trail.write().clear();
                         // Results must not take the cursor out of the box.
@@ -524,15 +530,28 @@ fn Home(
                         libraries: all.clone(),
                         on_change: changed,
                     }
+                } else if let Some((target, name)) = person() {
+                    div {
+                        onkeydown: move |e: KeyboardEvent| {
+                            if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
+                                e.prevent_default();
+                                person.set(None);
+                            }
+                        },
+                        button { class: "quiet back", onclick: move |_| person.set(None), Svg { icon: Icon::Back } "Back" }
+                        {rsx! { div { key: "{name}",
+                            person::Person { api: api_signal(), target, name: name.clone(), nav }
+                        } }}
+                    }
                 } else if let Some(item) = opened() {
                     div {
                         onkeydown: move |e: KeyboardEvent| {
                             if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
                                 e.prevent_default();
-                                opened.set(None);
+                                nav.leave_opened();
                             }
                         },
-                        button { class: "quiet back", onclick: move |_| opened.set(None), Svg { icon: Icon::Back } "Back" }
+                        button { class: "quiet back", onclick: move |_| nav.leave_opened(), Svg { icon: Icon::Back } "Back" }
                         {rsx! { div { key: "{item.id}",
                             page::Info {
                                 api: api_signal(),

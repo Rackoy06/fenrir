@@ -16,7 +16,7 @@ const show = {
   overview: "A made-up show for testing.",
   poster_path: "/aurora.png",
   vote_average: 7.8,
-  aggregate_credits: { cast: [{ name: "Ann Example", profile_path: "/ann.png", roles: [{ character: "Hero" }] }] },
+  aggregate_credits: { cast: [{ id: 500, name: "Ann Example", profile_path: "/ann.png", roles: [{ character: "Hero" }] }] },
 };
 const episodes = ["First", "Second", "Third"].map((name, i) => ({
   id: 70 + i,
@@ -139,6 +139,18 @@ http
       "/3/movie/21": moons["Moon One"],
       "/3/movie/22": moons["Moon Two"],
       "/3/configuration": {},
+      "/3/person/500": {
+        name: "Ann Example",
+        biography: "Ann was made up for testing.",
+        birthday: "1980-05-01",
+        place_of_birth: "Testville",
+        combined_credits: {
+          cast: [
+            { media_type: "tv", id: 7, name: "Aurora Test", character: "Hero", vote_count: 9 },
+            { media_type: "movie", id: 99, title: "Somewhere Else", character: "Pilot", release_date: "2019-02-02", poster_path: "/elsewhere.png", vote_count: 5 },
+          ],
+        },
+      },
       "/3/movie/21/images": { posters: [{ file_path: "/moonalt.png" }] },
       "/3/search/tv": { results: url.searchParams.get("query") === "Aurora Test" ? [show] : [] },
       "/3/tv/7": show,

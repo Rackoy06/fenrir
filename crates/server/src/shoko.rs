@@ -466,6 +466,7 @@ async fn series_info(client: &Client, library: i64, id: i64) -> Result<SeriesInf
                 name: staff["Name"].as_str()?.to_owned(),
                 role: character.to_owned(),
                 photo: artwork_name(library, &staff["Image"]),
+                id: None,
             })
         })
         .take(20)

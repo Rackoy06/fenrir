@@ -9,6 +9,7 @@ mod filler;
 mod fingerprint;
 mod import;
 mod metadata;
+mod people;
 mod play;
 mod playlists;
 mod ratings;

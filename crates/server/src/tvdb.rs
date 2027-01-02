@@ -192,6 +192,7 @@ impl Client {
                         name: c["personName"].as_str()?.to_owned(),
                         role: c["name"].as_str().unwrap_or_default().to_owned(),
                         photo: c["personImgURL"].as_str().and_then(image_name),
+                        id: None,
                     })
                 })
                 .collect(),

@@ -23,6 +23,7 @@ pub fn routes() -> Router<Shared> {
         .route("/api/details/matches", get(matches))
         .route("/api/details/match", post(choose))
         .route("/api/details/similar", get(similar))
+        .route("/api/person", get(crate::people::person))
         .route(
             "/api/posters",
             get(posters)
@@ -588,7 +589,7 @@ fn store_seasons(
 }
 
 /// What a `Target` turned out to be.
-enum Subject {
+pub(crate) enum Subject {
     Film {
         item: i64,
         file: String,
@@ -622,7 +623,7 @@ impl Subject {
 }
 
 /// Finds what is meant, provided the user may see it.
-fn subject(db: &Connection, user: &User, target: &Target) -> Reply<Subject> {
+pub(crate) fn subject(db: &Connection, user: &User, target: &Target) -> Reply<Subject> {
     if let Some(item) = target.item {
         require_item(db, user, item)?;
         let (library, file, series, media): (i64, String, Option<String>, String) = db.query_row(
@@ -663,20 +664,20 @@ fn subject(db: &Connection, user: &User, target: &Target) -> Reply<Subject> {
 
 /// The stored entry for a subject.
 #[derive(Default)]
-struct Stored {
-    tmdb_id: Option<i64>,
+pub(crate) struct Stored {
+    pub(crate) tmdb_id: Option<i64>,
     title: Option<String>,
     year: Option<i64>,
     overview: Option<String>,
     poster: Option<String>,
     rating: Option<f64>,
-    cast: Vec<Person>,
+    pub(crate) cast: Vec<Person>,
     genres: Vec<String>,
     similar: Vec<String>,
     imdb: String,
 }
 
-fn stored(db: &Connection, subject: &Subject) -> rusqlite::Result<Stored> {
+pub(crate) fn stored(db: &Connection, subject: &Subject) -> rusqlite::Result<Stored> {
     let read = |r: &rusqlite::Row| {
         Ok(Stored {
             tmdb_id: r.get(0)?,
@@ -1068,27 +1069,21 @@ async fn choose(
 /// How many recommendations are shown.
 const SIMILAR: usize = 24;
 
-/// Something in the library that might be recommended.
-struct Candidate {
-    item: Item,
-    id: Option<i64>,
+/// Something in the library that might be recommended, or that someone is in.
+pub(crate) struct Candidate {
+    pub(crate) item: Item,
+    pub(crate) id: Option<i64>,
     genres: Vec<String>,
+    /// The stored list, read only when a person is looked for.
+    pub(crate) cast: String,
 }
 
-/// What else in the library is like this: what TMDB or Shoko suggests first,
-/// then whatever shares the most genres.
-async fn similar(
-    State(app): State<Shared>,
-    user: User,
-    Query(target): Query<Target>,
-) -> Reply<Json<Vec<Item>>> {
-    let db = app.db();
-    let subject = subject(&db, &user, &target)?;
-    let source = stored(&db, &subject)?;
-    let films = matches!(subject, Subject::Film { .. });
-    if !films && !matches!(subject, Subject::Show { .. }) {
-        return Ok(Json(Vec::new()));
-    }
+/// The films, or the shows, that this user can see.
+pub(crate) fn candidates(
+    db: &Connection,
+    user: i64,
+    films: bool,
+) -> rusqlite::Result<Vec<Candidate>> {
     const VISIBLE: &str = "(EXISTS (SELECT 1 FROM users WHERE id = ?1 AND is_admin)
         OR i.library_id IN (SELECT library_id FROM user_libraries WHERE user_id = ?1))";
     const PRESENT: &str = "EXISTS (SELECT 1 FROM edition_items ei JOIN files f
@@ -1097,7 +1092,7 @@ async fn similar(
         format!(
             "SELECT i.id, i.library_id, COALESCE(m.title, i.title), NULL, m.poster, m.year,
                COALESCE((SELECT watched FROM watched WHERE user_id = ?1 AND item_id = i.id), 0),
-               0, 0, m.tmdb_id, m.genres
+               0, 0, m.tmdb_id, m.genres, m.cast_json
              FROM items i JOIN libraries l ON l.id = i.library_id AND l.media = 'movies'
              JOIN item_meta m ON m.item_id = i.id
              WHERE {VISIBLE} AND {PRESENT}"
@@ -1108,7 +1103,7 @@ async fn similar(
                s.year, 0, COUNT(*),
                SUM(NOT COALESCE((SELECT watched FROM watched
                    WHERE user_id = ?1 AND item_id = i.id), 0)),
-               s.tmdb_id, s.genres
+               s.tmdb_id, s.genres, s.cast_json
              FROM items i JOIN libraries l ON l.id = i.library_id AND l.media IN ('tv', 'anime')
              LEFT JOIN item_meta m ON m.item_id = i.id
              JOIN show_meta s ON s.library_id = i.library_id
@@ -1119,9 +1114,8 @@ async fn similar(
              GROUP BY s.library_id, s.series"
         )
     };
-    let candidates: Vec<Candidate> = db
-        .prepare(&sql)?
-        .query_map([user.id], |r| {
+    db.prepare(&sql)?
+        .query_map([user], |r| {
             let watched: bool = r.get(6)?;
             let episodes: i64 = r.get(7)?;
             let unwatched: i64 = r.get(8)?;
@@ -1144,9 +1138,27 @@ async fn similar(
                 },
                 id: r.get(9)?,
                 genres: split(r.get(10)?),
+                cast: r.get::<_, Option<String>>(11)?.unwrap_or_default(),
             })
         })?
-        .collect::<Result<_, _>>()?;
+        .collect()
+}
+
+/// What else in the library is like this: what TMDB or Shoko suggests first,
+/// then whatever shares the most genres.
+async fn similar(
+    State(app): State<Shared>,
+    user: User,
+    Query(target): Query<Target>,
+) -> Reply<Json<Vec<Item>>> {
+    let db = app.db();
+    let subject = subject(&db, &user, &target)?;
+    let source = stored(&db, &subject)?;
+    let films = matches!(subject, Subject::Film { .. });
+    if !films && !matches!(subject, Subject::Show { .. }) {
+        return Ok(Json(Vec::new()));
+    }
+    let candidates = candidates(&db, user.id, films)?;
 
     // Never itself, and not the same film twice.
     let own = |c: &Candidate| match &subject {

@@ -31,6 +31,7 @@ pub enum Action {
 
 /// A page a show was opened from, to go back to.
 pub struct Place {
+    person: Option<(Target, String)>,
     opened: Option<Item>,
     show: Option<(i64, String)>,
     season: Option<Option<i64>>,
@@ -41,6 +42,9 @@ pub struct Place {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Nav {
     pub playing: Signal<Option<Item>>,
+    /// Someone from a cast list, and the title they were picked in. Their page
+    /// covers whatever is open beneath it.
+    pub person: Signal<Option<(Target, String)>>,
     /// The film or episode whose page is open.
     pub opened: Signal<Option<Item>>,
     /// The show being browsed: its library and name.
@@ -63,20 +67,52 @@ pub const SEASON: usize = NO_TILE - 1;
 impl Nav {
     /// Goes to the page of a film, episode or show.
     pub fn open(mut self, item: Item) {
+        // Going on from a person, Back must return to them.
+        if self.person.peek().is_some() {
+            let from = self.here();
+            self.trail.write().push(from);
+            self.person.set(None);
+            self.opened.set(None);
+            self.show.set(None);
+        }
         match item.series.clone() {
             Some(series) if item.episodes > 0 => self.open_show(item.library_id, series, None),
             _ => self.opened.set(Some(item)),
         }
     }
 
-    /// Goes to a show's page, at one of its seasons if given.
-    fn open_show(mut self, library: i64, series: String, season: Option<Option<i64>>) {
-        let from = Place {
+    /// Where the viewer is now.
+    fn here(&self) -> Place {
+        Place {
+            person: self.person.peek().clone(),
             opened: self.opened.peek().clone(),
             show: self.show.peek().clone(),
             season: *self.season.peek(),
             last_focus: *self.last_focus.peek(),
-        };
+        }
+    }
+
+    fn restore(mut self, from: Place) {
+        self.last_focus.set(from.last_focus);
+        self.season.set(from.season);
+        self.show.set(from.show);
+        self.opened.set(from.opened);
+        self.person.set(from.person);
+    }
+
+    /// Leaves a film or episode: for the person it was reached from, or else
+    /// for what is beneath it.
+    pub fn leave_opened(mut self) {
+        let from_person = self.trail.peek().last().is_some_and(|p| p.person.is_some());
+        match from_person.then(|| self.trail.write().pop()).flatten() {
+            Some(from) => self.restore(from),
+            None => self.opened.set(None),
+        }
+    }
+
+    /// Goes to a show's page, at one of its seasons if given.
+    fn open_show(mut self, library: i64, series: String, season: Option<Option<i64>>) {
+        let from = self.here();
         if from.opened.is_some() || from.show.is_some() {
             self.trail.write().push(from);
         }
@@ -92,15 +128,13 @@ impl Nav {
     /// Leaves a show for the page it was opened from, or else for the grid.
     pub fn leave_show(mut self) {
         let from = self.trail.write().pop().unwrap_or(Place {
+            person: None,
             opened: None,
             show: None,
             season: None,
             last_focus: 0,
         });
-        self.last_focus.set(from.last_focus);
-        self.season.set(from.season);
-        self.show.set(from.show);
-        self.opened.set(from.opened);
+        self.restore(from);
     }
 
     pub fn open_for(mut self, item: Item, action: Action) {
@@ -481,7 +515,13 @@ pub fn Info(
         if !found.cast.is_empty() {
             Row { id: "cast", title: "Cast",
                 for person in found.cast.clone() {
-                    div { class: "person",
+                    button {
+                        class: "person",
+                        onclick: {
+                            let name = person.name.clone();
+                            let mut open = nav.person;
+                            move |_| open.set(Some((target(), name.clone())))
+                        },
                         if let Some(photo) = &person.photo {
                             img { src: api().artwork(photo), alt: "", loading: "lazy" }
                         } else {
@@ -498,7 +538,7 @@ pub fn Info(
 
 /// A titled row that scrolls sideways, with an arrow each way.
 #[component]
-fn Row(id: &'static str, title: String, children: Element) -> Element {
+pub fn Row(id: &'static str, title: String, children: Element) -> Element {
     let scroll = move |way: i8| {
         document::eval(&format!(
             "const s = document.getElementById('row-{id}');

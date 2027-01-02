@@ -307,6 +307,11 @@ impl Api {
         self.json(Method::GET, &path, None::<&()>).await
     }
 
+    pub async fn person(&self, target: &Target, name: &str) -> Result<PersonPage, String> {
+        let path = format!("/api/person?{}&name={}", query(target), encode(name));
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
     pub async fn libraries(&self) -> Result<Vec<Library>, String> {
         self.json(Method::GET, "/api/libraries", None::<&()>).await
     }
