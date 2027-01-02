@@ -220,7 +220,8 @@ fn Tile(
                 onmounted: move |event| async move {
                     tiles.write().insert(index, event.data());
                     // Returning to the grid restores the same tile.
-                    if index == *last_focus.peek() {
+                    let wanted = *last_focus.peek();
+                    if index == wanted || (index == 0 && wanted == page::SEASON) {
                         let _ = event.data().set_focus(true).await;
                     }
                 },

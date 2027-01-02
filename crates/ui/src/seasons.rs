@@ -30,7 +30,7 @@ fn current(sections: &[Section]) -> Option<usize> {
 
 /// Brings a season into view, unless the viewer moves first. Scrolling by hand
 /// while it glides also stops it.
-fn glide(season: usize) {
+fn glide(to: &str) {
     document::eval(&format!(
         "let moved = false;
          for (const e of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
@@ -39,7 +39,7 @@ fn glide(season: usize) {
              // Seasons take their true height as they come into view, which
              // moves the one being headed for, so aim again until it is there.
              for (let tries = 0; tries < 4 && !moved; tries++) {{
-                 const to = document.getElementById('season-{season}');
+                 const to = document.querySelector('{to}');
                  if (!to || (tries && Math.abs(to.getBoundingClientRect().top - 16) < 24)) return;
                  to.scrollIntoView({{ behavior: 'smooth' }});
                  await new Promise((r) => setTimeout(r, 700));
@@ -62,7 +62,31 @@ pub fn Seasons(
     let api = use_signal(|| api);
     let mut chosen = nav.season;
     // Only on arriving, not when coming back from an episode.
-    let arrived = use_hook(|| *nav.last_focus.peek() == page::NO_TILE);
+    use_hook(|| {
+        let mut last_focus = nav.last_focus;
+        let asked = *last_focus.peek() == page::SEASON;
+        if compact() {
+            if asked {
+                glide(".season-head");
+            }
+            return;
+        }
+        let at = if asked {
+            let at = sections
+                .iter()
+                .position(|s| *chosen.peek() == Some(s.season));
+            let before = &sections[..at.unwrap_or(0)];
+            last_focus.set(before.iter().map(|s| s.items.len()).sum());
+            at
+        } else if *last_focus.peek() == page::NO_TILE {
+            current(&sections).filter(|at| *at > 0)
+        } else {
+            None
+        };
+        if let Some(at) = at {
+            glide(&format!("#season-{at}"));
+        }
+    });
     let target = use_signal(|| Target {
         item: None,
         library: Some(library),
@@ -84,14 +108,10 @@ pub fn Seasons(
     }
 
     if !compact() {
-        let at = current(&sections);
         return rsx! {
             div {
                 onmounted: move |_| {
                     document::eval(include_str!("ahead.js"));
-                    if arrived && let Some(at) = at.filter(|at| *at > 0) {
-                        glide(at);
-                    }
                 },
                 Shelves { api: api(), sections, strips: false, wide: true, is_admin, nav, on_change }
             }

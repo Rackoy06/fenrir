@@ -203,6 +203,22 @@ async function shoko(page) {
   const seasons = await page.locator(".shelf-head h3").allTextContents();
   ok("shoko: a group is one show with a season per series", seasons.join() === "Comet,Comet II");
   await page.screenshot({ path: `${shots}/web-shoko-show.png` });
+  // An episode's page leads back to its season, and to its show.
+  const orbit = page.locator(".tile", { hasText: "Orbit" });
+  const link = (name) => page.locator(".meta").getByRole("button", { name, exact: true }).click();
+  await orbit.locator("strong").click();
+  await link("Season 2");
+  await page.waitForFunction(() => document.activeElement?.matches(".tile") && document.activeElement.textContent.includes("Orbit"));
+  ok("series: an episode's season opens the show there", (await page.locator(".tile", { hasText: "Launch" }).count()) === 1);
+  // Back retraces it: the episode, the show it was opened from, the library.
+  const back = () => page.getByRole("button", { name: "Back", exact: true }).click();
+  await back();
+  await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
+  await back();
+  await page.waitForFunction(() => document.activeElement?.matches(".tile") && document.activeElement.textContent.includes("Orbit"));
+  await back();
+  await page.locator(".tile", { hasText: "Comet Saga" }).waitFor();
+  ok("series: Back from there returns to the episode", (await page.getByRole("button", { name: "Back", exact: true }).count()) === 0);
   // The compact view: a poster per season, opening to its episodes.
   await nav.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("button", { name: "Compact" }).click();
@@ -215,6 +231,18 @@ async function shoko(page) {
   await page.locator(".tile", { hasText: "Orbit" }).waitFor();
   ok("series: a season opens to its episodes", (await page.locator(".tile", { hasText: "Launch" }).count()) === 0);
   await page.screenshot({ path: `${shots}/web-season-open.png` });
+  await orbit.locator("strong").click();
+  await link("Comet Saga");
+  await page.locator(".seasons button", { hasText: "Comet II" }).click();
+  await orbit.locator("strong").click();
+  await link("Season 2");
+  await orbit.waitFor();
+  ok("series: and in the compact view, both open the right page", (await page.locator(".tile", { hasText: "Launch" }).count()) === 0);
+  await back();
+  await page.getByRole("heading", { name: "Orbit", exact: true }).waitFor();
+  await back();
+  await orbit.waitFor();
+  ok("series: and Back returns to the episode, then its season", (await page.locator(".tile", { hasText: "Launch" }).count()) === 0);
   await page.getByRole("button", { name: "All seasons" }).click();
   await page.locator(".seasons .cell").nth(1).waitFor();
   // Several marked at once, and back again.

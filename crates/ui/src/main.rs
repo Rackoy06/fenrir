@@ -116,6 +116,7 @@ fn app() -> Element {
         show: use_signal(|| None::<(i64, String)>),
         season: use_signal(|| None),
         last_focus: use_signal(|| 0usize),
+        trail: use_signal(Vec::new),
         pending: use_signal(|| None),
     };
 
@@ -352,6 +353,7 @@ fn Home(
     let mut show = nav.show;
     let mut opened = nav.opened;
     let mut last_focus = nav.last_focus;
+    let mut trail = nav.trail;
     let mut sort = use_signal(|| session::load_choice("sort").unwrap_or_else(|| "title".into()));
     let mut unwatched = use_signal(|| session::load_choice("unwatched").as_deref() == Some("true"));
     let mut libraries = use_resource(move || async move { api_signal().libraries().await });
@@ -422,6 +424,7 @@ fn Home(
         search.set(String::new());
         show.set(None);
         opened.set(None);
+        trail.write().clear();
         tab.set(Tab::All);
         last_focus.set(0);
         view.set(next);
@@ -463,6 +466,7 @@ fn Home(
                     oninput: move |e| {
                         opened.set(None);
                         show.set(None);
+                        trail.write().clear();
                         // Results must not take the cursor out of the box.
                         last_focus.set(page::NO_TILE);
                         tab.set(Tab::All);
@@ -548,10 +552,7 @@ fn Home(
                     if let Some((library, name)) = show() {
                         button {
                             class: "quiet back",
-                            onclick: move |_| {
-                                last_focus.set(0);
-                                show.set(None);
-                            },
+                            onclick: move |_| nav.leave_show(),
                             Svg { icon: Icon::Back }
                             "Back"
                         }

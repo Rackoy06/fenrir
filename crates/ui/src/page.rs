@@ -28,6 +28,14 @@ pub enum Action {
     Scan,
 }
 
+/// A page a show was opened from, to go back to.
+pub struct Place {
+    opened: Option<Item>,
+    show: Option<(i64, String)>,
+    season: Option<Option<i64>>,
+    last_focus: usize,
+}
+
 /// Where the viewer is, shared by everything that can take them elsewhere.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Nav {
@@ -40,25 +48,58 @@ pub struct Nav {
     pub season: Signal<Option<Option<i64>>>,
     /// The tile to focus on returning to a grid.
     pub last_focus: Signal<usize>,
+    /// The pages shows were opened from, the latest last.
+    pub trail: Signal<Vec<Place>>,
     /// Chosen from a tile's menu, for the page to carry out.
     pub pending: Signal<Option<Action>>,
 }
 
 /// No tile: the page's Play button takes the focus instead.
 pub const NO_TILE: usize = usize::MAX;
+/// The first tile of the season the show is opened at.
+pub const SEASON: usize = NO_TILE - 1;
 
 impl Nav {
     /// Goes to the page of a film, episode or show.
     pub fn open(mut self, item: Item) {
         match item.series.clone() {
-            Some(series) if item.episodes > 0 => {
-                self.last_focus.set(NO_TILE);
-                self.opened.set(None);
-                self.season.set(None);
-                self.show.set(Some((item.library_id, series)));
-            }
+            Some(series) if item.episodes > 0 => self.open_show(item.library_id, series, None),
             _ => self.opened.set(Some(item)),
         }
+    }
+
+    /// Goes to a show's page, at one of its seasons if given.
+    fn open_show(mut self, library: i64, series: String, season: Option<Option<i64>>) {
+        let from = Place {
+            opened: self.opened.peek().clone(),
+            show: self.show.peek().clone(),
+            season: *self.season.peek(),
+            last_focus: *self.last_focus.peek(),
+        };
+        if from.opened.is_some() || from.show.is_some() {
+            self.trail.write().push(from);
+        }
+        self.last_focus.set(match season {
+            Some(_) => SEASON,
+            None => NO_TILE,
+        });
+        self.opened.set(None);
+        self.season.set(season);
+        self.show.set(Some((library, series)));
+    }
+
+    /// Leaves a show for the page it was opened from, or else for the grid.
+    pub fn leave_show(mut self) {
+        let from = self.trail.write().pop().unwrap_or(Place {
+            opened: None,
+            show: None,
+            season: None,
+            last_focus: 0,
+        });
+        self.last_focus.set(from.last_focus);
+        self.season.set(from.season);
+        self.show.set(from.show);
+        self.opened.set(from.opened);
     }
 
     pub fn open_for(mut self, item: Item, action: Action) {
@@ -210,9 +251,25 @@ pub fn Info(
     };
     let numbers = item().map_or((None, None), |i| (i.season, i.episode));
     let heading = found.title.clone();
+    // The season on its own, as it is a link, and then the rest.
     let place = match numbers {
-        (Some(season), Some(episode)) => Some(episode_label(season, episode)),
+        (Some(season), Some(episode)) => {
+            let label = episode_label(season, episode);
+            let end = label.find(',').unwrap_or(label.len());
+            Some((label[..end].to_string(), label[end..].to_string()))
+        }
         _ => None,
+    };
+    // The show by its own key: the name shown may be another.
+    let to_show = move |season: Option<Option<i64>>| {
+        if let Some(Item {
+            library_id,
+            series: Some(series),
+            ..
+        }) = item()
+        {
+            nav.open_show(library_id, series, season);
+        }
     };
     let watched = found.watched;
     let position_ms = found.position_ms;
@@ -258,8 +315,15 @@ pub fn Info(
             div { class: "facts",
                 h2 { "{heading}" }
                 p { class: "meta",
-                    if let Some(name) = show_name { span { "{name}" } }
-                    if let Some(place) = place { span { "{place}" } }
+                    if let Some(name) = show_name {
+                        span { button { onclick: move |_| to_show(None), "{name}" } }
+                    }
+                    if let Some((season, rest)) = place {
+                        span {
+                            button { onclick: move |_| to_show(Some(numbers.0)), "{season}" }
+                            "{rest}"
+                        }
+                    }
                     if let Some(year) = found.year { span { "{year}" } }
                     if let Some(rating) = found.rating {
                         span { "aria-label": "Rating", "★ {rating:.1}" }
