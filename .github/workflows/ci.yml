@@ -57,6 +57,7 @@ jobs:
           FENRIR_TMDB_KEY: test
           # So the tests never call the real TheTVDB with the built-in key.
           FENRIR_TVDB_URL: http://host.docker.internal:8948/tvdb
+          FENRIR_FILLER_URL: http://host.docker.internal:8948/afl
         run: |
           nohup node tests/e2e/fake-tmdb.js "$MEDIA_PATH/anime" > /dev/null 2>&1 &
           # No config folder beforehand: the image must cope on its own.

@@ -22,6 +22,7 @@ fn server() -> Server {
         images: String::new(),
         key: None,
         tvdb: Default::default(),
+        filler: String::new(),
     })
 }
 
@@ -676,6 +677,15 @@ async fn fake_tmdb() -> String {
     let handler = |Query(q): Query<HashMap<String, String>>, request: Request| async move {
         // Images need no key.
         let path = request.uri().path();
+        // And the filler list site, where the second episode of Show is filler.
+        if path == "/afl/shows" {
+            return r#"<li><a href="/shows/the-show">The Show</a></li>"#.into_response();
+        }
+        if path == "/afl/shows/the-show" {
+            return r#"<tr class="manga_canon odd" id="eps-1"></tr>
+                <tr class="filler even" id="eps-2"></tr>"#
+                .into_response();
+        }
         // TheTVDB stands in here too, knowing one show that TMDB does not.
         if let Some(path) = path.strip_prefix("/tvdb") {
             let season = q.get("page").map(String::as_str) == Some("0");
@@ -748,6 +758,7 @@ async fn with_metadata() -> Server {
             key: Some("tvdb-key".into()),
             pin: None,
         },
+        filler: format!("{address}/afl"),
         api: address.clone(),
         images: address,
         key: Some("test-key".into()),
@@ -1192,4 +1203,74 @@ async fn a_show_tmdb_lacks_comes_from_tvdb() {
     assert_eq!(status, StatusCode::OK);
     let items = s.items(&token).await;
     assert_eq!(items[0]["title"], "First Lap");
+}
+
+#[tokio::test]
+async fn filler_is_hidden_only_for_who_asks() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("Show/Show S01E01.mkv", b"one");
+    s.write("Show/Show S01E02.mkv", b"two!");
+    s.fetched(&token, "anime").await;
+    let titles = async || {
+        let items = s.items(&token).await;
+        items
+            .iter()
+            .map(|i| i["title"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles().await, ["Zebra", "Aardvark"]);
+
+    let hide = |on: bool| json!({ "hide_filler": on });
+    let (status, _) = s.call("PUT", "/api/preferences", &token, hide(true)).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    // The list is read behind the scenes.
+    for _ in 0..500 {
+        if titles().await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert_eq!(titles().await, ["Zebra"]);
+
+    // Showing it again brings it back, still unwatched.
+    s.call("PUT", "/api/preferences", &token, hide(false)).await;
+    let items = s.items(&token).await;
+    assert_eq!(items[1]["title"], "Aardvark");
+    assert_eq!(items[1]["watched"], false);
+}
+
+#[tokio::test]
+async fn saved_filler_lists_outlast_the_site() {
+    let s = with_metadata().await;
+    let token = s.admin().await;
+    s.write("Show/Show S01E01.mkv", b"one");
+    s.write("Show/Show S01E02.mkv", b"two!");
+    s.fetched(&token, "anime").await;
+    let hide = json!({ "hide_filler": true });
+    s.call("PUT", "/api/preferences", &token, hide).await;
+    for _ in 0..500 {
+        if s.items(&token).await.len() == 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+
+    // A year on, the site answers with nothing of use.
+    s.app
+        .db()
+        .execute("UPDATE filler_lists SET fetched_at = 0", [])
+        .unwrap();
+    s.app
+        .db()
+        .execute("UPDATE item_meta SET filler = 0", [])
+        .unwrap();
+    let library: i64 = s
+        .app
+        .db()
+        .query_row("SELECT id FROM libraries", [], |r| r.get(0))
+        .unwrap();
+    // Nothing listens here.
+    crate::filler::update_from(&s.app, "http://127.0.0.1:1", library).await;
+    assert_eq!(s.items(&token).await.len(), 1);
 }

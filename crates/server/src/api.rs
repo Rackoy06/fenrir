@@ -336,6 +336,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/series", get(series))
         .route("/api/items/{id}/progress", put(set_progress))
         .route("/api/items/{id}/file", get(file_info))
+        .route("/api/preferences", get(preferences).put(save_preferences))
         .route("/api/items/{id}/ticket", post(ticket))
         .route("/api/stream/{ticket}", get(stream))
         .route("/api/items/{id}/play", post(start_playing))
@@ -1033,7 +1034,9 @@ const ITEMS: &str = "FROM items i
     LEFT JOIN resume r ON r.edition_id = ei.edition_id AND r.user_id = ?1
     LEFT JOIN item_meta m ON m.item_id = i.id
     LEFT JOIN show_meta s ON s.library_id = i.library_id AND s.series = COALESCE(m.show, i.series)
-    WHERE EXISTS (SELECT 1 FROM files f WHERE f.edition_id = ei.edition_id AND f.present)";
+    WHERE EXISTS (SELECT 1 FROM files f WHERE f.edition_id = ei.edition_id AND f.present)
+    AND NOT EXISTS (SELECT 1 FROM user_prefs p
+        WHERE p.user_id = ?1 AND p.hide_filler AND m.filler)";
 
 #[derive(Deserialize)]
 struct ItemQuery {
@@ -1313,6 +1316,35 @@ async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesC
         })?
         .collect::<Result<_, _>>()?;
     Ok(Json(rows))
+}
+
+async fn preferences(State(app): State<Shared>, user: User) -> Reply<Json<Preferences>> {
+    let hide_filler = app
+        .db()
+        .query_row(
+            "SELECT hide_filler FROM user_prefs WHERE user_id = ?1",
+            [user.id],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    Ok(Json(Preferences { hide_filler }))
+}
+
+async fn save_preferences(
+    State(app): State<Shared>,
+    user: User,
+    Json(body): Json<Preferences>,
+) -> Reply<StatusCode> {
+    app.db().execute(
+        "INSERT INTO user_prefs (user_id, hide_filler) VALUES (?1, ?2)
+         ON CONFLICT DO UPDATE SET hide_filler = excluded.hide_filler",
+        params![user.id, body.hide_filler],
+    )?;
+    if body.hide_filler {
+        crate::filler::update_all(&app);
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// What is in the file, for its page. Reading it also gets Play ready.

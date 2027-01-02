@@ -27,7 +27,7 @@ in its target setting. Anything not listed is not started.
 | Compact or expanded series view; expanded glides to the season being watched | Browser tested; the glide not checked by a test |
 | Progress bars on part-watched posters; optional smooth switching | Browser tested in part |
 | Film and episode pages: file facts, rest of the season, full cast and recommendations in scrolling rows | Browser tested |
-| Search by film or show name across libraries; lists of any length | Verified (API and end-to-end tests); more than 500 items not tried |
+| Per-viewer hiding of anime filler (lists from animefillerlist.com), in lists, counts, Continue watching and next episode; lists are saved, checked weekly and kept if the site goes away | Tested against a stand-in; not yet against the real site |\n| Search by film or show name across libraries; lists of any length | Verified (API and end-to-end tests); more than 500 items not tried |
 | Plex-style layout, consistent controls and plain wording | Verified in Chromium and the Windows client; no TV, phone or Apple device yet |
 | Watched tick and unwatched-episode count on posters | Verified (end-to-end) |
 | Link an anime library to Shoko: groups as shows, series as seasons, its titles, artwork and cast | Verified against a stand-in Shoko; not yet against a real one |

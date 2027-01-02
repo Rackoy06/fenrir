@@ -171,7 +171,7 @@ pub fn Settings(
             Metadata { api: api(), on_change }
         }
         crate::theme::Picker { api: api() }
-        Motion {}
+        Motion { api: api(), on_change }
         }
     }
 }
@@ -181,7 +181,10 @@ pub fn Settings(
 pub struct Smooth(pub Signal<bool>);
 
 #[component]
-fn Motion() -> Element {
+fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
+    let api = use_signal(|| api);
+    let mut choices = use_resource(move || async move { api().preferences().await });
+    let hide = matches!(&*choices.read(), Some(Ok(c)) if c.hide_filler);
     let Smooth(mut smooth) = use_context::<Smooth>();
     let crate::seasons::Compact(mut compact) = use_context::<crate::seasons::Compact>();
     let mut layout = move |narrow: bool| {
@@ -211,6 +214,24 @@ fn Motion() -> Element {
                     },
                 }
                 "Smooth switching"
+            }
+            label { class: "switch",
+                input {
+                    r#type: "checkbox",
+                    checked: hide,
+                    onchange: move |e| async move {
+                        let wanted = Preferences { hide_filler: e.checked() };
+                        let _ = api().save_preferences(&wanted).await;
+                        choices.restart();
+                        on_change.call(());
+                    },
+                }
+                "Hide anime filler"
+            }
+            if hide {
+                p { class: "hint",
+                    "Only for you. Episodes that mix filler with the story stay. The first lists take a little while to arrive. Filler lists from animefillerlist.com."
+                }
             }
         }
     }

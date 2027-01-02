@@ -3,6 +3,7 @@ mod appearance;
 mod auth;
 mod db;
 mod encoder;
+mod filler;
 mod metadata;
 mod play;
 mod scan;
@@ -44,6 +45,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("No account yet: the first one created becomes the administrator.");
     }
     tokio::spawn(api::scan_on_schedule(app.clone()));
+    filler::keep_current(&app);
     axum::serve(listener, api::router(app, web))
         .with_graceful_shutdown(shutdown())
         .await?;

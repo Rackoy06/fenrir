@@ -56,7 +56,7 @@ impl Failures {
     }
 }
 
-fn client(app: &Shared) -> Result<Client, Error> {
+pub(crate) fn client(app: &crate::api::App) -> Result<Client, Error> {
     let (own, tvdb, pin) = {
         let db = app.db();
         let saved = |name| secret(&db, name).unwrap_or_default();
@@ -141,6 +141,13 @@ async fn refresh_library(
 /// Fills whatever is missing in one library. A library linked to Shoko is
 /// brought up to date from it first; TMDB covers what Shoko does not know.
 pub async fn fetch_library(app: &Shared, library: i64, again: bool) {
+    fill_library(app, library, again).await;
+    // Apart, as the filler lists are read slowly.
+    let app = app.clone();
+    tokio::spawn(async move { crate::filler::update(&app, library).await });
+}
+
+async fn fill_library(app: &Shared, library: i64, again: bool) {
     let lock = app
         .fetching
         .lock()
@@ -1034,6 +1041,8 @@ async fn similar(
              JOIN show_meta s ON s.library_id = i.library_id
                AND s.series = COALESCE(m.show, i.series)
              WHERE {VISIBLE} AND {PRESENT}
+               AND NOT EXISTS (SELECT 1 FROM user_prefs p
+                   WHERE p.user_id = ?1 AND p.hide_filler AND m.filler)
              GROUP BY s.library_id, s.series"
         )
     };

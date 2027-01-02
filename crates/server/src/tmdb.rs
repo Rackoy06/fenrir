@@ -16,6 +16,8 @@ pub struct Config {
     pub key: Option<String>,
     /// For shows TMDB does not have.
     pub tvdb: tvdb::Config,
+    /// Where filler lists are read from; empty for nowhere.
+    pub filler: String,
 }
 
 impl Config {
@@ -28,6 +30,7 @@ impl Config {
             key: var("FENRIR_TMDB_KEY")
                 .or_else(|| BUILT_IN_KEY.filter(|k| !k.is_empty()).map(str::to_owned)),
             tvdb: tvdb::Config::from_env(),
+            filler: var("FENRIR_FILLER_URL").unwrap_or_else(|| crate::filler::SITE.into()),
         }
     }
 }
@@ -50,6 +53,8 @@ pub struct Found {
     pub similar: Vec<i64>,
     /// A show's seasons that have posters.
     pub seasons: Vec<(i64, String)>,
+    /// How many episodes each season has.
+    pub season_sizes: Vec<(i64, i64)>,
     /// The film series it belongs to, and that series' poster.
     pub collection: Option<(String, Option<String>)>,
 }
@@ -156,6 +161,12 @@ fn found(value: &Value) -> Option<Found> {
                 let poster = image_name(s["poster_path"].as_str()?)?;
                 Some((s["season_number"].as_i64()?, poster))
             })
+            .collect(),
+        season_sizes: value["seasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| Some((s["season_number"].as_i64()?, s["episode_count"].as_i64()?)))
             .collect(),
         collection: value["belongs_to_collection"]["name"].as_str().map(|name| {
             let poster = value["belongs_to_collection"]["poster_path"].as_str();

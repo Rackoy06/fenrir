@@ -234,6 +234,13 @@ pub struct DetailsEdit {
     pub overview: String,
 }
 
+/// One viewer's own choices, kept by the server.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Preferences {
+    /// Leave anime filler episodes out of what this viewer is shown.
+    pub hide_filler: bool,
+}
+
 /// What is in a film or episode's file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FileInfo {

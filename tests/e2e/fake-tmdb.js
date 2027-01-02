@@ -79,6 +79,11 @@ http
       response.writeHead(200, { "content-type": "image/png" }).end(png);
       return;
     }
+    // The filler list site, listing nothing.
+    if (url.pathname.startsWith("/afl/")) {
+      response.writeHead(200, { "content-type": "text/html" }).end("");
+      return;
+    }
     // TheTVDB, which here knows nothing beyond how to be signed in to.
     if (url.pathname.startsWith("/tvdb/")) {
       response.writeHead(200, { "content-type": "application/json" });

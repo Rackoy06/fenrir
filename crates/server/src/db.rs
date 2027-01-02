@@ -213,6 +213,19 @@ CREATE TABLE season_meta (
     PRIMARY KEY (library_id, series, season)
 );
 "#,
+    // Hiding anime filler: which episodes it is, and who does not want it.
+    r#"
+ALTER TABLE item_meta ADD COLUMN filler INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE user_prefs (
+    user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
+    hide_filler INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE filler_lists (
+    path TEXT PRIMARY KEY,
+    found TEXT NOT NULL,
+    fetched_at INTEGER NOT NULL
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

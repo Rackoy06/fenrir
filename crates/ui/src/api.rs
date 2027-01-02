@@ -150,6 +150,16 @@ impl Api {
         Ok(at.and_then(|at| episodes.into_iter().nth(at + 1)))
     }
 
+    pub async fn preferences(&self) -> Result<Preferences, String> {
+        self.json(Method::GET, "/api/preferences", None::<&()>)
+            .await
+    }
+
+    pub async fn save_preferences(&self, choices: &Preferences) -> Result<(), String> {
+        let path = "/api/preferences".into();
+        self.change(Method::PUT, path, Some(choices)).await
+    }
+
     pub async fn file_info(&self, item: i64) -> Result<FileInfo, String> {
         let path = format!("/api/items/{item}/file");
         self.json(Method::GET, &path, None::<&()>).await
