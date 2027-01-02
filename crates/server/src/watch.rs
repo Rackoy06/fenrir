@@ -16,6 +16,10 @@ use std::time::{Duration, Instant};
 /// Quiet this long means a copy or download has finished arriving.
 pub const QUIET: Duration = Duration::from_secs(60);
 
+/// A library is scanned for changes no more often than this many quiet spells,
+/// so that downloads arriving one after another do not keep the disks busy.
+const APART: u32 = 5;
+
 type Changes = Arc<Mutex<HashMap<i64, Instant>>>;
 
 /// Whether an event could change what a scan finds.
@@ -77,6 +81,7 @@ fn watch(watched: &[(i64, PathBuf)], changes: &Changes) -> Option<impl Watcher +
 pub async fn run(app: Shared, quiet: Duration) {
     let changes = Changes::default();
     let mut watched = Vec::new();
+    let mut scanned = HashMap::<i64, Instant>::new();
     let mut _watcher = None;
     loop {
         let wanted = folders(&app);
@@ -90,22 +95,37 @@ pub async fn run(app: Shared, quiet: Duration) {
             watched = wanted;
         }
         tokio::time::sleep(quiet / 6).await;
+        if watched.is_empty() {
+            // Switched off, or no folders: what was waiting is dropped too.
+            changes.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        }
         let settled: Vec<i64> = {
             let mut changes = changes.lock().unwrap_or_else(|e| e.into_inner());
             let settled = changes
                 .iter()
-                .filter(|(_, last)| last.elapsed() >= quiet)
+                .filter(|(library, last)| {
+                    last.elapsed() >= quiet
+                        && scanned
+                            .get(library)
+                            .is_none_or(|at| at.elapsed() >= quiet * APART)
+                })
                 .map(|(library, _)| *library)
                 .collect::<Vec<_>>();
             changes.retain(|library, _| !settled.contains(library));
             settled
         };
         for library in settled {
-            if let Err(Failure(_, why)) = api::run_scan(&app, library).await {
-                eprintln!("scan of library {library} after a change: {why}");
-                continue;
+            scanned.insert(library, Instant::now());
+            match api::run_scan(&app, library).await {
+                // Only something new has details to be fetched.
+                Ok(report) if report.added > 0 => {
+                    crate::metadata::fetch_in_background(&app, library);
+                }
+                Ok(_) => {}
+                Err(Failure(_, why)) => {
+                    eprintln!("scan of library {library} after a change: {why}");
+                }
             }
-            crate::metadata::fetch_in_background(&app, library);
         }
     }
 }

@@ -466,10 +466,16 @@ pub fn apply_restore(data: &Path) {
     // The old database's log is folded into it and cleared away: a log left
     // beside the new one must never be replayed onto it.
     if current.is_file() {
-        let folded = Connection::open(&current)
-            .and_then(|db| db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)"));
-        if let Err(e) = folded {
-            return refuse(e.to_string());
+        let folded = Connection::open(&current).and_then(|db| {
+            // The first column says whether something else kept it from finishing.
+            db.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                r.get::<_, i64>(0)
+            })
+        });
+        match folded {
+            Ok(0) => {}
+            Ok(_) => return refuse("the database is in use; stop other copies of Fenrir".into()),
+            Err(e) => return refuse(e.to_string()),
         }
     }
     for ending in ["fenrir.db-wal", "fenrir.db-shm"] {

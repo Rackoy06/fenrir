@@ -11,7 +11,7 @@ use fenrir_domain::api::{Marks, Playlist, PlaylistEdit};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Longer than anyone plays through; a limit on what one request can store.
-const LONGEST: usize = 5000;
+const LONGEST: usize = 500;
 
 const TOO_LONG: Failure = Failure(StatusCode::BAD_REQUEST, "that playlist would be too long");
 
@@ -57,12 +57,20 @@ fn chosen(db: &Connection, user: &User, what: &Marks) -> Reply<Vec<i64>> {
         "SELECT i.id FROM items i LEFT JOIN item_meta m ON m.item_id = i.id
          WHERE i.library_id = ?1 AND COALESCE(m.show, i.series) = ?2
          ORDER BY m.season IS NULL, m.season = 0, m.season, m.episode,
-             i.title COLLATE NOCASE, i.id",
+             i.title COLLATE NOCASE, i.id
+         LIMIT ?3",
     )?;
     for show in &what.shows {
         let ids = episodes
-            .query_map(params![show.library, show.series], |r| r.get::<_, i64>(0))?
+            .query_map(
+                params![show.library, show.series, LONGEST as i64 + 1],
+                |r| r.get::<_, i64>(0),
+            )?
             .collect::<Result<Vec<_>, _>>()?;
+        // Stop as soon as it is clear the whole would not fit.
+        if found.len() + ids.len() > LONGEST {
+            return Err(TOO_LONG);
+        }
         for item in ids {
             require_item(db, user, item)?;
             found.push(item);

@@ -6,6 +6,7 @@ use crate::page;
 use crate::settings::Confirm;
 use dioxus::prelude::*;
 use fenrir_domain::api::*;
+use std::rc::Rc;
 
 /// What is being played through, when it is a playlist.
 #[derive(Clone, Copy)]
@@ -71,8 +72,8 @@ pub fn Playlists(api: Api, playing: Signal<Option<Item>>, on_change: EventHandle
         on_change.call(());
     };
     let Queue(mut queue) = use_context::<Queue>();
-    let mut play = move |items: Vec<Item>, from: Item| {
-        queue.set(items);
+    let mut play = move |items: Rc<Vec<Item>>, from: Item| {
+        queue.set(items.to_vec());
         playing.set(Some(from));
     };
 
@@ -90,7 +91,7 @@ pub fn Playlists(api: Api, playing: Signal<Option<Item>>, on_change: EventHandle
             if !problem().is_empty() {
                 p { class: "error", role: "alert", "{problem}" }
             }
-            for (list, items) in found {
+            for (list, items) in found.into_iter().map(|(list, items)| (list, Rc::new(items))) {
                 div { key: "{list.id}", class: "playlist",
                     h3 { "{list.name}" }
                     div { class: "panel settings-list",
@@ -121,7 +122,7 @@ pub fn Playlists(api: Api, playing: Signal<Option<Item>>, on_change: EventHandle
                                 }
                             }
                         }
-                        for (at, item) in items.clone().into_iter().enumerate() {
+                        for (at, item) in items.iter().cloned().enumerate() {
                             div { key: "{item.id}", class: "setting",
                                 div {
                                     span {

@@ -91,5 +91,9 @@
 - New files are noticed about a minute after they stop changing, when written
   on the server's own machine. Files added to a network share from elsewhere,
   and folders the system will not watch, wait for the scheduled scan.
-- Playlists hold up to 500 visible entries on screen, are private to their
+- Playlists hold up to 500 entries, are private to their
   owner, and are reordered one place at a time.
+- "Bring them over" reads the other server again, so if something was watched
+  between looking and bringing, that comes too.
+- While downloads keep arriving, a library is rescanned at most every five
+  minutes.

@@ -297,6 +297,8 @@ struct Here {
     item: i64,
     size: i64,
     place: Option<(i64, i64)>,
+    /// The show it belongs to, reduced for comparing.
+    show: Option<String>,
 }
 
 #[derive(Default)]
@@ -333,6 +335,7 @@ fn index(db: &Connection, user: i64) -> rusqlite::Result<Index> {
             item,
             size: row.get(2)?,
             place,
+            show: show.as_deref().map(plain),
         });
         match (show, place) {
             (Some(show), Some((season, episode))) => {
@@ -372,6 +375,11 @@ impl Index {
             let here: Vec<&Here> = named
                 .iter()
                 .filter(|h| h.place.is_none() || place.is_none() || h.place == place)
+                // Nor, unless the sizes agree, is one from another show.
+                .filter(|h| {
+                    let show = played.show.as_deref().map(plain);
+                    h.size == played.size || h.show.is_none() || show.is_none() || h.show == show
+                })
                 .collect();
             let numbered = || {
                 here.iter()
@@ -437,6 +445,10 @@ fn change(db: &Connection, user: i64, item: i64, played: &Played) -> rusqlite::R
     if marked.is_some_and(|(watched, at)| watched || at > played.at_ms)
         || unmarked.is_some_and(|at| at > played.at_ms)
     {
+        return Ok(Change::Nothing);
+    }
+    // Started again here since it was finished there.
+    if place.is_some_and(|(at_ms, when)| at_ms > 0 && when > played.at_ms) {
         return Ok(Change::Nothing);
     }
     if played.watched {
