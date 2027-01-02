@@ -117,23 +117,32 @@ button.tile:focus-visible .poster, button.card:focus-visible .poster { outline: 
 .caption { display: flex; flex-direction: column; line-height: 1.35; }
 .caption strong { font-weight: 600; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .caption small { color: var(--dim); }
-.badge { position: absolute; z-index: 1; top: .45rem; right: .45rem; display: flex; align-items: center; justify-content: center; min-width: 1.6rem; height: 1.6rem; padding: 0 .45rem; border-radius: 1rem; background: var(--accent); color: var(--on-accent); font-weight: 700; font-size: .85em; box-shadow: 0 1px 6px #0009; }
+/* Dark disc, accent ring, white mark: the disc carries it on a pale poster, the ring on a dark one. */
+.badge { position: absolute; z-index: 1; top: .45rem; right: .45rem; display: flex; align-items: center; justify-content: center; min-width: 1.75rem; height: 1.75rem; padding: 0 .4rem; border: 1.5px solid var(--accent); border-radius: 1rem; background: #101013e6; color: #fff; font-weight: 700; font-size: .85em; box-shadow: 0 0 0 1px #0007, 0 2px 8px #000a; }
+.badge.tick { width: 1.75rem; padding: 0; border-radius: 50%; }
+.badge.tick .icon { width: 1rem; height: 1rem; stroke-width: 3; }
 /* Resume point reached: a short bar along the foot of the poster. */
 .started { position: absolute; z-index: 1; left: .5rem; bottom: .5rem; padding: .1rem .55rem; border-radius: 1rem; background: #000c; font-size: .8em; font-weight: 600; }
-.started.progress { right: 0; left: 0; bottom: 0; height: .35rem; padding: 0; border-radius: 0; background: #000a; }
-.started.progress span { display: block; height: 100%; background: var(--accent); }
+/* The same dark casing and accent ring as the badge, so it shows on any picture. */
+.started.progress { right: .45rem; left: .45rem; bottom: .45rem; height: .6rem; padding: 1px; border: 1px solid color-mix(in srgb, var(--accent) 70%, transparent); background: #101013e6; box-shadow: 0 0 0 1px #0007, 0 2px 8px #000a; }
+.started.progress span { display: block; height: 100%; border-radius: 1rem; background: var(--accent); }
 /* Pointing at a poster dims it and offers Play and the menu. */
 .over { position: absolute; top: 0; left: 0; width: 100%; aspect-ratio: 2 / 3; pointer-events: none; }
 .wide .over { aspect-ratio: 16 / 9; }
 .over > * { pointer-events: auto; }
 .cell:hover .poster::after { content: ""; position: absolute; inset: 0; background: #0008; }
-button.quick { position: absolute; top: 50%; left: 50%; translate: -50% -50%; width: 3.4rem; min-height: 3.4rem; padding: 0; border-radius: 50%; background: var(--accent); color: var(--on-accent); font-size: 1.25rem; box-shadow: 0 4px 16px #000a; opacity: 0; }
-/* Clear of the progress bar along the foot of the poster. */
-.over .menu { position: absolute; right: .4rem; bottom: .8rem; }
+/* Matches the badge: dark disc, accent ring, white mark. */
+button.quick { position: absolute; top: 50%; left: 50%; translate: -50% -50%; width: 3.4rem; min-height: 3.4rem; padding: 0; border: 2px solid var(--accent); border-radius: 50%; background: #101013d9; color: #fff; font-size: 1.25rem; box-shadow: 0 0 0 1px #0007, 0 4px 16px #000a; opacity: 0; }
+button.quick:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
+button.quick .icon { width: 1.75rem; height: 1.75rem; margin-left: .15rem; }
+/* The menu sits under the poster, beside the title, so nothing covers the picture. */
+.over .menu { position: absolute; top: calc(100% + .35rem); right: -.35rem; }
+.cell:has(.over .menu) .caption { padding-right: 2rem; }
 .cell.episode .over { aspect-ratio: 16 / 9; }
 .over .dots { min-height: 2.1rem; width: 2.1rem; padding: 0; }
-.over .dots { opacity: 0; background: #000c; }
-.cell:hover .quick, .quick:focus-visible, .cell:hover .dots, .dots:focus-visible, .dots[aria-expanded="true"] { opacity: 1; }
+.over .dots { background: none; color: var(--dim); }
+.over .dots:hover:not(:disabled), .over .dots[aria-expanded="true"] { background: var(--raised); color: var(--fg); }
+.cell:hover .quick, .quick:focus-visible { opacity: 1; }
 
 /* Picking several at once. */
 .mark { position: absolute; z-index: 2; top: .45rem; left: .45rem; display: flex; align-items: center; justify-content: center; width: 1.6rem; height: 1.6rem; border: 2px solid #fff; border-radius: 50%; background: #0009; color: transparent; }
@@ -328,12 +337,8 @@ button.control:has(.step) .icon { width: 2.4rem; height: 2.4rem; stroke-width: 1
   input, select, textarea { font-size: 16px; }
 }
 /* Where nothing can hover, as on a phone or television, a poster simply opens
-   its page, which has Play and the menu. */
+   its page, so Play is not drawn over it. */
 @media (hover: none) {
-  .over, button.scroll { display: none; }
-  /* Except the menu that takes something off Continue watching. */
-  .continuing .over { display: block; }
-  .continuing .quick { display: none; }
-  .continuing .dots { opacity: 1; }
+  button.scroll, .quick { display: none; }
   .cell:hover .poster::after { content: none; }
 }

@@ -300,6 +300,8 @@ async function shoko(page) {
   };
   await select(true);
   await page.waitForFunction(() => document.querySelectorAll(".seasons .badge.tick").length === 2);
+  const tickBox = await page.locator(".seasons .badge.tick").first().boundingBox();
+  ok("details: the watched tick sits in a true circle", Math.abs(tickBox.width - tickBox.height) < 0.5);
   ok("select: every season can be marked watched at once", true);
   await select(false);
   await page.waitForFunction(() => document.querySelectorAll(".seasons .badge.tick").length === 0);
