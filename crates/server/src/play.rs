@@ -276,9 +276,6 @@ pub async fn start(
     if let Some((encoder, _)) = picture {
         command.args(encoder.input_args());
     }
-    // Well ahead of the viewer, but not the whole film at once: that would take
-    // the disk away from the playing itself.
-    command.args(["-readrate", "10", "-readrate_initial_burst", "60"]);
     command.args(["-ss", &format!("{:.3}", start_ms as f64 / 1000.0), "-i"]);
     command.arg(input);
     command.args(["-map", "0:V:0?", "-map"]);
@@ -320,13 +317,22 @@ pub async fn start(
         child: Some(child),
     };
     let playlist = conversion.dir.join("index.m3u8");
-    // A slow processor takes a while over the first converted picture.
+    // A player given only the first piece runs straight into its end, so wait
+    // for a cushion: repackaging makes one in a moment. A slow processor takes
+    // what it takes over the first, and is then not held up much longer.
+    let mut first = None;
     for _ in 0..1800 {
-        if tokio::fs::read_to_string(&playlist)
+        let written = tokio::fs::read_to_string(&playlist)
             .await
-            .is_ok_and(|p| p.contains(".m4s"))
-        {
-            return Some(conversion);
+            .unwrap_or_default();
+        if written.contains(".m4s") {
+            let since = *first.get_or_insert_with(Instant::now);
+            if written.contains("#EXT-X-ENDLIST")
+                || seconds(&written) >= CUSHION
+                || since.elapsed() >= CUSHION_WAIT
+            {
+                return Some(conversion);
+            }
         }
         if let Ok(Some(status)) = conversion.child.as_mut()?.try_wait()
             && !status.success()
@@ -336,6 +342,24 @@ pub async fn start(
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     None
+}
+
+/// Film ready before playback starts, and the longest waited for it.
+const CUSHION: f64 = 30.0;
+const CUSHION_WAIT: Duration = Duration::from_secs(5);
+
+/// How much film a playlist holds.
+fn seconds(playlist: &str) -> f64 {
+    playlist
+        .lines()
+        .filter_map(|l| {
+            l.strip_prefix("#EXTINF:")?
+                .split(',')
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+        .sum()
 }
 
 /// Only the files a conversion produces may be requested.

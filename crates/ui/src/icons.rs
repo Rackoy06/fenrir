@@ -17,6 +17,15 @@ pub enum Icon {
     Settings,
     SignOut,
     Drag,
+    Pause,
+    Rewind,
+    Forward,
+    Next,
+    Volume,
+    Muted,
+    Captions,
+    Expand,
+    Shrink,
 }
 
 #[component]
@@ -34,8 +43,21 @@ pub fn Svg(icon: Icon) -> Element {
         Icon::Settings => "M4 7h10M18 7h2M4 17h4M12 17h8M16 4.5v5M10 14.5v5",
         Icon::SignOut => "M13 4.5H5v15h8M10 12h10M16.5 8.5L20 12l-3.5 3.5",
         Icon::Drag => "M9 6v.01M15 6v.01M9 12v.01M15 12v.01M9 18v.01M15 18v.01",
+        Icon::Pause => "M7 5.5h3.5v13H7zM13.5 5.5H17v13h-3.5z",
+        Icon::Rewind => "M4.5 12a7.5 7.5 0 1 0 2.4-5.5M6.5 2.5v4.3h4.3",
+        Icon::Forward => "M19.5 12a7.5 7.5 0 1 1-2.4-5.5M17.5 2.5v4.3h-4.3",
+        Icon::Next => "M6 5.5v13l9-6.5zM16.5 5.5h2v13h-2z",
+        Icon::Volume => {
+            "M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11"
+        }
+        Icon::Muted => "M4 9.5v5h3.5l4.5 4v-13l-4.5 4zM15.5 9.5l5 5M20.5 9.5l-5 5",
+        Icon::Captions => {
+            "M3.5 5.5h17v13h-17zM10.5 10.2c-2.8-1.4-3.8 3.6 0 3.6M17 10.2c-2.8-1.4-3.8 3.6 0 3.6"
+        }
+        Icon::Expand => "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
+        Icon::Shrink => "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
     };
-    let filled = icon == Icon::Play;
+    let filled = matches!(icon, Icon::Play | Icon::Pause | Icon::Next);
     // The dotted icons are drawn with round caps on zero-length strokes.
     let width = if matches!(icon, Icon::More | Icon::Drag) {
         "3"

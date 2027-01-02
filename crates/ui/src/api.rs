@@ -135,6 +135,21 @@ impl Api {
         Ok(episodes.into_iter().nth(next))
     }
 
+    /// The episode that follows this one.
+    pub async fn following(
+        &self,
+        library: i64,
+        show: &str,
+        item: i64,
+    ) -> Result<Option<Item>, String> {
+        let episodes = self
+            .items(Some(library), "title", false, Some(show))
+            .await?
+            .items;
+        let at = episodes.iter().position(|e| e.id == item);
+        Ok(at.and_then(|at| episodes.into_iter().nth(at + 1)))
+    }
+
     pub async fn continue_watching(&self) -> Result<Vec<Item>, String> {
         self.json(Method::GET, "/api/continue", None::<&()>).await
     }

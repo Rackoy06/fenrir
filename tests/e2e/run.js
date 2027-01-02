@@ -217,9 +217,17 @@ async function conversion(page) {
   const heard = await page.evaluate(() => document.getElementById("player").webkitAudioDecodedByteCount);
   ok("convert: AC3 film plays with sound", heard > 0);
   const cues = () => page.evaluate(() => [...document.getElementById("player").textTracks].flatMap((t) => [...(t.cues || [])].map((c) => c.text)).join());
-  const subtitles = page.getByLabel("Subtitles");
-  ok("tracks: subtitles start off", (await subtitles.inputValue()) === "off" && (await cues()) === "");
-  await subtitles.selectOption({ label: "English" });
+  // The audio and subtitle lists open from one button.
+  const tracks = async () => {
+    await page.mouse.move(300, 300);
+    await page.mouse.move(320, 320);
+    await page.getByRole("button", { name: "Audio and subtitles" }).click();
+  };
+  const group = (name) => page.getByRole("group", { name });
+  const chosen = (name) => group(name).locator('[aria-checked="true"]').textContent();
+  await tracks();
+  ok("tracks: subtitles start off", (await chosen("Subtitles")) === "Off" && (await cues()) === "");
+  await group("Subtitles").getByRole("menuitemradio", { name: "English" }).click();
   await page.waitForFunction(() => document.getElementById("player").textTracks[0]?.cues?.length > 0, null, { timeout: 30000 });
   ok("tracks: subtitles can be turned on", (await cues()) === "Hello there");
   // Styled subtitles are drawn on a canvas over the video, with the film's font.
@@ -230,18 +238,44 @@ async function conversion(page) {
     return font.byteLength > 1000;
   }));
   const restarted = page.waitForResponse((r) => r.url().endsWith("/play") && r.ok());
-  await page.getByLabel("Audio").selectOption({ label: "Japanese" });
+  await group("Audio").getByRole("menuitemradio", { name: "Japanese" }).click();
   await restarted;
   await page.waitForFunction(() => document.getElementById("player")?.currentTime > 8, null, { timeout: 30000 }).catch(async () => console.log("state", JSON.stringify(await page.evaluate(() => { const v = document.getElementById("player"); return [v.currentTime, v.duration, v.paused, v.ended, v.readyState]; }))));
   const playing = await page.evaluate(() => { const v = document.getElementById("player"); return v.currentTime > 8 && !v.paused; });
   ok("tracks: it carries on playing after the change", playing);
-  ok("tracks: the sound can be changed while watching", (await page.getByLabel("Audio").inputValue()) === "1");
+  ok("tracks: the sound can be changed while watching", (await chosen("Audio")) === "Japanese");
   await page.screenshot({ path: `${shots}/web-tracks.png` });
+  // The first Escape shuts the list, the second leaves.
+  await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
   await page.getByRole("button", { name: /^Play .*Surround Film/ }).click();
   await page.waitForFunction(() => document.getElementById("player")?.textTracks[0]?.cues?.length > 0, null, { timeout: 30000 });
-  ok("tracks: a subtitle file beside the film is offered", (await page.getByLabel("Subtitles").locator("option", { hasText: "French" }).count()) === 1);
-  ok("tracks: both choices are remembered", (await page.getByLabel("Audio").inputValue()) === "1" && (await page.getByLabel("Subtitles").inputValue()) === "0");
+  await tracks();
+  ok("tracks: a subtitle file beside the film is offered", (await group("Subtitles").getByRole("menuitemradio", { name: /French/ }).count()) === 1);
+  ok("tracks: both choices are remembered", (await chosen("Audio")) === "Japanese" && (await chosen("Subtitles")) === "English");
+  await page.screenshot({ path: `${shots}/web-player-menu.png` });
+  await page.keyboard.press("Escape");
+  // Anywhere on the timeline, converted that far or not.
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime > 2, null, { timeout: 30000 });
+  const bar = page.getByRole("slider", { name: "Position" });
+  const target = await bar.evaluate((e) => {
+    e.value = String(Math.round(Number(e.max) * 0.7));
+    const to = Number(e.value);
+    e.dispatchEvent(new Event("input", { bubbles: true }));
+    e.dispatchEvent(new Event("change", { bubbles: true }));
+    return to;
+  });
+  await page.waitForFunction((to) => {
+    const v = document.getElementById("player");
+    const at = Number(document.querySelector('[aria-label="Position"]')?.value);
+    return v && !v.paused && v.readyState > 2 && at >= to && at < to + 8;
+  }, target, { timeout: 30000 });
+  ok("player: anywhere on the timeline can be chosen", true);
+  await page.mouse.move(340, 340);
+  await page.screenshot({ path: `${shots}/web-player-controls.png` });
+  await page.getByRole("button", { name: "Pause" }).click();
+  await page.getByRole("button", { name: "Play", exact: true }).waitFor();
+  ok("player: it pauses from its own controls", await page.evaluate(() => document.getElementById("player").paused));
   await page.keyboard.press("Escape");
   await page.locator(".tile", { hasText: "Old Disc Film" }).waitFor();
   await page.getByRole("button", { name: /^Play .*Old Disc Film/ }).click();

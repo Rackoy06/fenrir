@@ -6,6 +6,7 @@ mod brand;
 mod grid;
 mod icons;
 mod page;
+mod player;
 mod session;
 mod settings;
 mod theme;
@@ -16,6 +17,7 @@ use fenrir_domain::api::*;
 use grid::{Section, Shelves};
 use icons::{Icon, Svg};
 use page::{Action, Menu, Nav};
+use player::Player;
 
 /// The show being browsed: its library and name.
 type Show = Option<(i64, String)>;
@@ -121,7 +123,18 @@ fn app() -> Element {
         style { {theme::css(&(colours.current)())} }
         match (session(), playing()) {
             (None, _) => rsx! { SignIn { session } },
-            (Some((api, _)), Some(item)) => rsx! { Player { api, item, on_back: move |_| playing.set(None) } },
+            (Some((api, _)), Some(item)) => rsx! {
+                // A player of its own for each thing played.
+                for item in [item] {
+                    Player {
+                        key: "{item.id}",
+                        api: api.clone(),
+                        item,
+                        on_back: move |_| playing.set(None),
+                        on_next: move |next| playing.set(Some(next)),
+                    }
+                }
+            },
             (Some((api, who)), None) => rsx! { Home { api, is_admin: who.is_admin, session, view, tab, nav } },
         }
     }
@@ -640,373 +653,6 @@ fn Home(
                                 nav,
                             }
                         } }}
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Points the video at a converted (HLS) stream, starting `at` seconds in.
-fn attach(url: &str, at: f64) {
-    // The desktop client has no page to load the library from.
-    #[cfg(not(target_arch = "wasm32"))]
-    document::eval(include_str!("../web/hls.light.min.js"));
-    let script = format!(
-        "const v = document.getElementById('player'), url = {url:?};
-         window.hlsPlayer?.destroy();
-         window.hlsPlayer = null;
-         // Safari plays HLS itself; other engines need the library.
-         if (!/Apple/.test(navigator.vendor) && window.Hls?.isSupported()) {{
-             const hls = new Hls({{ startPosition: {at} }});
-             hls.on(Hls.Events.ERROR, (_, e) => {{ if (e.fatal) v.dispatchEvent(new Event('error')); }});
-             hls.loadSource(url);
-             hls.attachMedia(v);
-             window.hlsPlayer = hls;
-             v.play().catch(() => {{}});
-         }} else {{
-             v.src = url;
-         }}"
-    );
-    document::eval(&script);
-}
-
-/// Asks the device which picture formats it decodes.
-const DECODES: &str = r#"
-const player = document.createElement('video');
-const plays = (codec) => {
-    const type = `video/mp4; codecs="${codec}"`;
-    return !!(window.MediaSource?.isTypeSupported(type) || player.canPlayType(type));
-};
-return Object.entries({
-    'h264': 'avc1.640028', 'h264-10': 'avc1.6E0028',
-    'hevc': 'hvc1.1.6.L120.90', 'hevc-10': 'hvc1.2.4.L120.90',
-    'vp9': 'vp09.00.40.08', 'av1': 'av01.0.08M.08',
-}).filter(([, codec]) => plays(codec)).map(([name]) => name);
-"#;
-
-/// A track in words: its language, and its name if it has one.
-fn track_label(track: &Track) -> String {
-    let language = match track.language.as_str() {
-        "eng" | "en" => "English",
-        "jpn" | "ja" => "Japanese",
-        "spa" | "es" => "Spanish",
-        "fre" | "fra" | "fr" => "French",
-        "ger" | "deu" | "de" => "German",
-        "ita" | "it" => "Italian",
-        "por" | "pt" => "Portuguese",
-        "kor" | "ko" => "Korean",
-        "chi" | "zho" | "zh" => "Chinese",
-        "rus" | "ru" => "Russian",
-        "" | "und" => "",
-        other => other,
-    };
-    let mut label = match (language, track.title.as_str()) {
-        ("", "") => format!("Track {}", track.number + 1),
-        ("", title) => title.to_string(),
-        (language, "") => language.to_string(),
-        (language, title) => format!("{language} - {title}"),
-    };
-    if track.forced {
-        label.push_str(" (forced)");
-    }
-    label
-}
-
-#[component]
-fn Player(api: Api, item: Item, on_back: EventHandler<()>) -> Element {
-    let api = use_signal(|| api);
-    let id = item.id;
-    // Moves when the sound is changed part-way through.
-    let mut start = use_signal(|| item.position_ms);
-    let mut round = use_signal(|| 0u32);
-    // Set when even the repackaged file would not play.
-    let mut transcode = use_signal(|| false);
-    // Subtitles picked since the player opened; `Some(None)` is "off".
-    let mut picked = use_signal(|| None::<Option<usize>>);
-    // Set when the file would not open as it is.
-    let mut convert = use_signal(|| false);
-    let source = use_resource(move || {
-        // A new round asks again, with the sound just picked.
-        let _ = round();
-        let (start_ms, convert, transcode) = (start(), convert(), transcode());
-        async move {
-            let plays = document::eval(DECODES).join::<Vec<String>>().await.ok();
-            let request = PlayRequest {
-                start_ms,
-                convert,
-                transcode,
-                plays,
-            };
-            api().play(id, &request).await
-        }
-    });
-    let mut error = use_signal(String::new);
-    let info = move || match &*source.peek() {
-        Some(Ok(info)) => Some(info.clone()),
-        _ => None,
-    };
-
-    let save = move || async move {
-        let Some(info) = info() else { return };
-        let script = "const v = document.getElementById('player'); return v ? [v.currentTime, v.duration || 0] : [0, 0];";
-        let Ok([position, duration]) = document::eval(script).join::<[f64; 2]>().await else {
-            return;
-        };
-        if position <= 0.0 {
-            return;
-        }
-        // A converted stream starts part-way in and is still growing.
-        let offset = info.offset_ms as f64 / 1000.0;
-        let position = position + offset;
-        let total = if info.duration_ms > 0 {
-            info.duration_ms as f64 / 1000.0
-        } else {
-            duration + offset
-        };
-        let watched = total > 0.0 && position / total >= 0.9;
-        let position_ms = if watched {
-            0
-        } else {
-            (position * 1000.0) as i64
-        };
-        let _ = api()
-            .save_progress(
-                id,
-                &Progress {
-                    position_ms,
-                    watched,
-                },
-            )
-            .await;
-    };
-    let leave = move || async move {
-        save().await;
-        document::eval("window.fenrirStyled?.stop();");
-        if let Some(conversion) = info().and_then(|i| i.converted) {
-            document::eval(
-                "window.fenrirStyled?.stop(); window.hlsPlayer?.destroy(); window.hlsPlayer = null;",
-            );
-            let _ = api().stop(&conversion).await;
-        }
-        on_back.call(());
-    };
-
-    let change_audio = move |number: usize| async move {
-        let Some(found) = info() else { return };
-        let Some(track) = found.audio.iter().find(|t| t.number == number) else {
-            return;
-        };
-        let choice = TrackChoice {
-            audio: Some(TrackName {
-                language: track.language.clone(),
-                title: track.title.clone(),
-                number: track.number,
-            }),
-            subtitle: None,
-        };
-        let script = "const v = document.getElementById('player'); return v ? v.currentTime : 0;";
-        let at = document::eval(script).join::<f64>().await.unwrap_or(0.0);
-        if api().choose_tracks(id, &choice).await.is_err() {
-            error.set("The choice could not be saved.".into());
-            return;
-        }
-        if at > 0.0 {
-            start.set((at * 1000.0) as i64 + found.offset_ms);
-        }
-        if let Some(conversion) = found.converted {
-            document::eval(
-                "window.fenrirStyled?.stop(); window.hlsPlayer?.destroy(); window.hlsPlayer = null;",
-            );
-            let _ = api().stop(&conversion).await;
-        }
-        *round.write() += 1;
-    };
-    let change_subtitles = move |number: Option<usize>| async move {
-        let Some(found) = info() else { return };
-        document::eval("window.fenrirStyled?.stop();");
-        picked.set(Some(number));
-        let track = found.subtitles.iter().find(|t| Some(t.number) == number);
-        let choice = TrackChoice {
-            audio: None,
-            subtitle: Some(track.map_or_else(
-                || TrackName {
-                    language: "off".into(),
-                    ..TrackName::default()
-                },
-                |t| TrackName {
-                    language: t.language.clone(),
-                    title: t.title.clone(),
-                    number: t.number,
-                },
-            )),
-        };
-        if api().choose_tracks(id, &choice).await.is_err() {
-            error.set("The choice could not be saved.".into());
-        }
-    };
-    let found = match &*source.read() {
-        Some(Ok(info)) => Some(info.clone()),
-        _ => None,
-    };
-    let subtitle = picked().unwrap_or_else(|| found.as_ref().and_then(|f| f.subtitle_track));
-    // Styled subtitles are drawn over the video, so the page, not the video, has
-    // to be what goes full screen. The desktop client shows them as plain text.
-    let styled = cfg!(target_arch = "wasm32")
-        && found.as_ref().is_some_and(|f| {
-            f.subtitles
-                .iter()
-                .any(|t| t.styled && Some(t.number) == subtitle)
-        });
-
-    rsx! {
-        main {
-            class: "player",
-            tabindex: "0",
-            onkeydown: move |e: KeyboardEvent| async move {
-                if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
-                    e.prevent_default();
-                    leave().await;
-                }
-            },
-            header {
-                button { class: "quiet", onclick: move |_| leave(), Svg { icon: Icon::Back } "Back" }
-                strong { "{item.title}" }
-                if styled {
-                    button {
-                        class: "quiet",
-                        onclick: move |_| { document::eval("document.querySelector('.stage')?.requestFullscreen?.();"); },
-                        "Full screen"
-                    }
-                }
-                if let Some(found) = &found {
-                    // Keys pressed in a list must not also leave the player.
-                    div { class: "tracks", onkeydown: move |e: KeyboardEvent| e.stop_propagation(),
-                        if found.audio.len() > 1 {
-                            label {
-                                "Audio"
-                                select {
-                                    onchange: move |e| async move {
-                                        if let Ok(number) = e.value().parse() {
-                                            change_audio(number).await;
-                                        }
-                                    },
-                                    for track in found.audio.clone() {
-                                        option { value: "{track.number}", selected: track.number == found.audio_track, {track_label(&track)} }
-                                    }
-                                }
-                            }
-                        }
-                        if !found.subtitles.is_empty() {
-                            label {
-                                "Subtitles"
-                                select {
-                                    onchange: move |e| async move {
-                                        change_subtitles(e.value().parse().ok()).await;
-                                    },
-                                    option { value: "off", selected: subtitle.is_none(), "Off" }
-                                    for track in found.subtitles.clone() {
-                                        option { value: "{track.number}", selected: Some(track.number) == subtitle, {track_label(&track)} }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            match &*source.read() {
-                None => rsx! { p { "Opening…" } },
-                Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
-                Some(Ok(found)) => {
-                    let found = found.clone();
-                    let converted = found.converted.is_some();
-                    let offset_ms = found.offset_ms;
-                    let at = (start() - found.offset_ms).max(0) as f64 / 1000.0;
-                    let captions = subtitle.map(|number| {
-                        format!("{}/{number}?offset={}", found.subtitle_url, found.offset_ms)
-                    });
-                    let fonts: Vec<String> = found
-                        .fonts
-                        .iter()
-                        .map(|n| format!("{}/fonts/{n}", found.subtitle_url))
-                        .collect();
-                    let draw = captions.as_ref().filter(|_| styled).map(|url| {
-                        format!(
-                            "window.fenrirStyled?.start({:?}, {fonts:?}, {});",
-                            format!("{url}&format=ass"),
-                            found.offset_ms as f64 / 1000.0
-                        )
-                    });
-                    let url = found.url.clone();
-                    rsx! {
-                        // Made afresh with each stream: the subtitle canvas is added
-                        // inside it from outside Dioxus.
-                        div { key: "{found.url}", class: "stage",
-                            video {
-                                key: "{found.url}",
-                                id: "player",
-                                src: if !converted { "{found.url}" },
-                                controls: true,
-                                autoplay: true,
-                                // Subtitles come from the server, which the desktop client is not.
-                                crossorigin: "anonymous",
-                                "controlslist": if styled { "nofullscreen" },
-                                // Keeps iPhone from forcing its own fullscreen player.
-                                "playsinline": "true",
-                                onmounted: move |e| {
-                                    error.set(String::new());
-                                    if converted {
-                                        attach(&url, at);
-                                    }
-                                    async move { let _ = e.data().set_focus(true).await; }
-                                },
-                                onloadedmetadata: move |_| {
-                                    if at > 0.0 {
-                                        document::eval(&format!("document.getElementById('player').currentTime = {at};"));
-                                    }
-                                },
-                                onpause: move |_| save(),
-                                onended: move |_| save(),
-                                onerror: move |_| {
-                                    if transcode() {
-                                        error.set("This device cannot play this file yet.".into());
-                                        return;
-                                    }
-                                    // Try again, each time changing more of the file.
-                                    spawn(async move {
-                                        let script = "const v = document.getElementById('player'); return v ? v.currentTime : 0;";
-                                        let at = document::eval(script).join::<f64>().await.unwrap_or(0.0);
-                                        if at > 0.0 {
-                                            start.set((at * 1000.0) as i64 + offset_ms);
-                                        }
-                                        if converted {
-                                            transcode.set(true);
-                                        } else {
-                                            convert.set(true);
-                                        }
-                                    });
-                                },
-                                if let Some(src) = captions {
-                                    track {
-                                        key: "{src}",
-                                        kind: "subtitles",
-                                        label: "Subtitles",
-                                        src: "{src}",
-                                        default: true,
-                                        onmounted: move |_| {
-                                            document::eval(draw.as_deref().unwrap_or(
-                                                "window.fenrirStyled?.stop(); for (const t of document.getElementById('player').textTracks) t.mode = 'showing';",
-                                            ));
-                                        },
-                                    }
-                                }
-                            }
-                        }
-                        p { class: "hint",
-                            "{found.how}"
-                            if converted { " The time bar grows as you go." }
-                        }
-                        p { class: "error", role: "alert", "{error}" }
                     }
                 }
             }

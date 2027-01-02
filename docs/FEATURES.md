@@ -23,6 +23,7 @@ in its target setting. Anything not listed is not started.
 | Convert the picture only when a device cannot decode it; looks at a file as its page opens | Decision tested; software conversion tried in CI and locally; graphics hardware not tried |
 | Remove from Continue watching / mark unwatched; menus stay on screen | Browser tested |
 | TheTVDB for shows TMDB does not have (needs a key) | Tested against a stand-in; not yet against TheTVDB itself |
+| Player with its own controls: whole-film timeline, skip 10s/30s, audio, subtitles, speed, next episode with countdown | Browser tested; not on a phone, TV or Apple device |
 | Search by film or show name across libraries; lists of any length | Verified (API and end-to-end tests); more than 500 items not tried |
 | Plex-style layout, consistent controls and plain wording | Verified in Chromium and the Windows client; no TV, phone or Apple device yet |
 | Watched tick and unwatched-episode count on posters | Verified (end-to-end) |
