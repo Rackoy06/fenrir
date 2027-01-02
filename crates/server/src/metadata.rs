@@ -176,9 +176,8 @@ async fn fill_library(app: &Shared, library: i64, again: bool) {
     }
     let link = shoko::linked(&app.db(), library).unwrap_or_default();
     if let Some(link) = link
-        && let Err(why) = shoko::sync(app, library, link).await
+        && shoko::sync(app, library, link).await.is_err()
     {
-        eprintln!("Shoko for library {library}: {why}");
         return;
     }
     let Ok(client) = client(app) else { return };

@@ -1375,55 +1375,70 @@ async fn fake_shoko() -> String {
     use axum::extract::Request;
     use axum::response::IntoResponse;
 
-    let handler = |request: Request| async move {
-        let path = request.uri().path().to_owned();
-        if path == "/api/auth" {
-            return axum::Json(json!({"apikey": "shoko-key"})).into_response();
-        }
-        if request
-            .headers()
-            .get("apikey")
-            .is_none_or(|k| k != "shoko-key")
-        {
-            return StatusCode::UNAUTHORIZED.into_response();
-        }
-        let file = |id, size, path: &str, series, episode| {
-            json!({"ID": id, "Size": size, "Locations": [{"RelativePath": path}],
+    // Asked to "/break", it fails for the second series until asked again.
+    let broken = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let handler = move |request: Request| {
+        let broken = broken.clone();
+        async move {
+            use std::sync::atomic::Ordering;
+            let path = request.uri().path().to_owned();
+            if path == "/break" {
+                broken.fetch_xor(true, Ordering::SeqCst);
+                return StatusCode::OK.into_response();
+            }
+            if path == "/api/v3/Series/2/Episode" && broken.load(Ordering::SeqCst) {
+                return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+            }
+            if path == "/api/auth" {
+                return axum::Json(json!({"apikey": "shoko-key"})).into_response();
+            }
+            if request
+                .headers()
+                .get("apikey")
+                .is_none_or(|k| k != "shoko-key")
+            {
+                return StatusCode::UNAUTHORIZED.into_response();
+            }
+            let file = |id, size, path: &str, series, episode| {
+                json!({"ID": id, "Size": size, "Locations": [{"RelativePath": path}],
                    "SeriesIDs": [{"SeriesID": {"ID": series}, "EpisodeIDs": [{"ID": episode}]}]})
-        };
-        let series = |id, name: &str, date: &str| {
-            json!({"IDs": {"ID": id, "TopLevelGroup": 5}, "Name": name,
+            };
+            let series = |id, name: &str, date: &str| {
+                json!({"IDs": {"ID": id, "TopLevelGroup": 5}, "Name": name,
                    "Description": format!("About {name}."),
                    "AniDB": {"AirDate": date, "Rating": {"Value": 820, "MaxValue": 1000}},
                    "Images": {"Posters": [{"UID": "0f8fad5b-d9cb-469f-a165-70867728950e"}]}})
-        };
-        let episode = |id, name: &str| {
-            json!({"List": [{"IDs": {"ID": id}, "Name": name, "Description": "Things happen.",
+            };
+            let episode = |id, name: &str| {
+                json!({"List": [{"IDs": {"ID": id}, "Name": name, "Description": "Things happen.",
                              "AniDB": {"Type": "Episode", "EpisodeNumber": 1}}]})
-        };
-        let reply = match path.as_str() {
-            // Shoko sees the same files under its own folders.
-            "/api/v3/File" => json!({"Total": 2, "List": [
-                file(1, 3, "anime\\A\\a1.mkv", 1, 11),
-                file(2, 4, "anime/B/b1.mkv", 2, 21),
-            ]}),
-            "/api/v3/Series/1" => series(1, "First", "2016-04-01"),
-            "/api/v3/Series/2" => series(2, "Second", "2017-01-01"),
-            "/api/v3/Series/1/Episode" => episode(11, "Arrival"),
-            "/api/v3/Series/2/Episode" => episode(21, "Return"),
-            "/api/v3/Series/1/Cast" => json!([{"Character": {"Name": "Hero"},
+            };
+            let reply = match path.as_str() {
+                // Shoko sees the same files under its own folders.
+                "/api/v3/File" => json!({"Total": 2, "List": [
+                    file(1, 3, "anime\\A\\a1.mkv", 1, 11),
+                    file(2, 4, "anime/B/b1.mkv", 2, 21),
+                ]}),
+                "/api/v3/Series/1" => series(1, "First", "2016-04-01"),
+                "/api/v3/Series/2" => series(2, "Second", "2017-01-01"),
+                "/api/v3/Series/1/Episode" => episode(11, "Arrival"),
+                "/api/v3/Series/2/Episode" => episode(21, "Return"),
+                "/api/v3/Series/1/Cast" => json!([{"Character": {"Name": "Hero"},
                                                 "Staff": {"Name": "Voice"}}]),
-            "/api/v3/Group/5" => json!({"IDs": {"ID": 5, "MainSeries": 1}, "Name": "Franchise"}),
-            "/api/v3/Group/5/Series" => json!([
-                series(2, "Second", "2017-01-01"),
-                series(1, "First", "2016-04-01"),
-            ]),
-            "/api/v3/Image/0f8fad5b-d9cb-469f-a165-70867728950e" => {
-                return "cover".into_response();
-            }
-            _ => return StatusCode::NOT_FOUND.into_response(),
-        };
-        axum::Json(reply).into_response()
+                "/api/v3/Group/5" => {
+                    json!({"IDs": {"ID": 5, "MainSeries": 1}, "Name": "Franchise"})
+                }
+                "/api/v3/Group/5/Series" => json!([
+                    series(2, "Second", "2017-01-01"),
+                    series(1, "First", "2016-04-01"),
+                ]),
+                "/api/v3/Image/0f8fad5b-d9cb-469f-a165-70867728950e" => {
+                    return "cover".into_response();
+                }
+                _ => return StatusCode::NOT_FOUND.into_response(),
+            };
+            axum::Json(reply).into_response()
+        }
     };
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap().to_string();
@@ -1471,7 +1486,8 @@ async fn a_linked_library_follows_shokos_groups() {
     assert_eq!(s.titles(&token, "group=true").await, ["A", "B", "Unknown"]);
 
     let url = format!("/api/libraries/{library}/shoko");
-    let body = json!({"url": fake_shoko().await, "username": "Default", "password": ""});
+    let shoko = fake_shoko().await;
+    let body = json!({"url": shoko.clone(), "username": "Default", "password": ""});
     let (status, _) = s.call("PUT", &url, &token, body).await;
     assert_eq!(status, StatusCode::NO_CONTENT);
     s.settled(&token).await;
@@ -1520,6 +1536,24 @@ async fn a_linked_library_follows_shokos_groups() {
     s.scan(&token, library).await;
     s.settled(&token).await;
     assert_eq!(s.details(&token, &show).await["title"], "My name");
+
+    // A series Shoko fails on is left as it was, and said so.
+    reqwest::get(format!("http://{shoko}/break")).await.unwrap();
+    s.scan(&token, library).await;
+    s.settled(&token).await;
+    let (_, state) = s.call("GET", &url, &token, Value::Null).await;
+    let why = state["error"].as_str().unwrap();
+    assert!(
+        why.contains("/api/v3/Series/2/Episode answered 500"),
+        "{why}"
+    );
+    assert_eq!(state["matched"], 2);
+    let (_, inside) = s
+        .call("GET", "/api/items?series=shoko:g5", &token, Value::Null)
+        .await;
+    assert_eq!(inside["items"][1]["title"], "Return");
+
+    reqwest::get(format!("http://{shoko}/break")).await.unwrap();
 
     // Without groups, each series is its own show.
     let groups = format!("{url}/groups");

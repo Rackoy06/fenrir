@@ -665,7 +665,7 @@ fn Shoko(api: Api, library: i64, scanning: bool, on_change: EventHandler<()>) ->
                     }
                 }
                 if let Some(why) = &state.error {
-                    p { class: "error", "Last sync failed: {why}" }
+                    p { class: "error", "Last sync had a problem: {why}" }
                 }
                 div { class: "row",
                     label { class: "switch",

@@ -12,10 +12,11 @@ use axum::routing::{get, put};
 use axum::{Json, Router};
 use fenrir_anime::{Episode, EpisodeKind, Group, Placement, Series};
 use fenrir_domain::api::*;
-use futures_util::stream::{self, StreamExt, TryStreamExt};
+use futures_util::stream::{self, StreamExt};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
 use std::time::Duration;
 
 pub fn routes() -> Router<Shared> {
@@ -52,6 +53,8 @@ pub fn linked(db: &Connection, library: i64) -> rusqlite::Result<Option<Link>> {
 }
 
 const UNREACHABLE: &str = "cannot reach Shoko at that address";
+const REFUSED: &str = "Shoko refused the key; link it again";
+const STRANGE: &str = "Shoko gave an unexpected answer";
 
 fn http() -> Result<reqwest::Client, &'static str> {
     reqwest::Client::builder()
@@ -65,6 +68,8 @@ fn http() -> Result<reqwest::Client, &'static str> {
 struct Client {
     link: Link,
     http: reqwest::Client,
+    /// The first request that failed, and how, to put in front of the owner.
+    trouble: Mutex<Option<String>>,
 }
 
 impl Client {
@@ -72,30 +77,68 @@ impl Client {
         Ok(Client {
             link,
             http: http()?,
+            trouble: Mutex::new(None),
         })
     }
 
+    fn note(&self, path: &str, what: &str) {
+        let path = path.split('?').next().unwrap_or(path);
+        let mut trouble = self.trouble.lock().unwrap_or_else(|e| e.into_inner());
+        trouble.get_or_insert_with(|| format!("{path} {what}"));
+    }
+
+    fn trouble(&self) -> String {
+        let trouble = self.trouble.lock().unwrap_or_else(|e| e.into_inner());
+        trouble.clone().unwrap_or_default()
+    }
+
+    /// Tried a few times: a busy Shoko fails now and then, and a large library
+    /// asks it thousands of things.
     async fn send(&self, path: &str) -> Result<reqwest::Response, &'static str> {
-        let response = self
-            .http
-            .get(format!("{}{path}", self.link.url))
-            .header("apikey", &self.link.key)
-            .send()
-            .await
-            .map_err(|_| UNREACHABLE)?;
-        match response.status().as_u16() {
-            200 => Ok(response),
-            401 | 403 => Err("Shoko refused the key; link it again"),
-            _ => Err("Shoko gave an unexpected answer"),
+        self.ask(path, true).await
+    }
+
+    async fn ask(&self, path: &str, noted: bool) -> Result<reqwest::Response, &'static str> {
+        let mut wait = Duration::from_millis(500);
+        for attempt in 1.. {
+            let sent = self
+                .http
+                .get(format!("{}{path}", self.link.url))
+                .header("apikey", &self.link.key)
+                .send()
+                .await;
+            let (why, what) = match sent.map(|r| (r.status().as_u16(), r)) {
+                Ok((200, response)) => return Ok(response),
+                Ok((401 | 403, _)) => return Err(REFUSED),
+                Ok((status, _)) => (STRANGE, format!("answered {status}")),
+                Err(_) => (UNREACHABLE, "did not answer".to_owned()),
+            };
+            // Asking again will not make a missing thing appear.
+            if attempt == 3 || what.starts_with("answered 4") {
+                if noted {
+                    self.note(path, &what);
+                }
+                return Err(why);
+            }
+            tokio::time::sleep(wait).await;
+            wait *= 3;
         }
+        Err(UNREACHABLE)
     }
 
     async fn get(&self, path: &str) -> Result<Value, &'static str> {
-        self.send(path)
-            .await?
-            .json()
-            .await
-            .map_err(|_| "Shoko gave an unexpected answer")
+        self.send(path).await?.json().await.map_err(|_| {
+            self.note(path, "sent something unreadable");
+            STRANGE
+        })
+    }
+
+    /// Something a series is fine without, so its failing is not reported.
+    async fn extra(&self, path: &str) -> Value {
+        match self.ask(path, false).await {
+            Ok(response) => response.json().await.unwrap_or_default(),
+            Err(_) => Value::Null,
+        }
     }
 }
 
@@ -403,9 +446,8 @@ async fn series_info(client: &Client, library: i64, id: i64) -> Result<SeriesInf
     // Recommendations are not worth failing over either.
     for list_of in ["Similar", "Related"] {
         let found = client
-            .get(&format!("/api/v3/Series/{id}/AniDB/{list_of}"))
-            .await
-            .unwrap_or_default();
+            .extra(&format!("/api/v3/Series/{id}/AniDB/{list_of}"))
+            .await;
         info.similar.extend(
             list(&found)
                 .iter()
@@ -414,10 +456,7 @@ async fn series_info(client: &Client, library: i64, id: i64) -> Result<SeriesInf
     }
 
     // A series without a cast is not worth failing over.
-    let cast = client
-        .get(&format!("/api/v3/Series/{id}/Cast"))
-        .await
-        .unwrap_or_default();
+    let cast = client.extra(&format!("/api/v3/Series/{id}/Cast")).await;
     info.cast = list(&cast)
         .iter()
         .filter_map(|role| {
@@ -455,6 +494,8 @@ struct Layout {
     shows: Vec<ShowEntry>,
     items: Vec<Placed>,
     series: HashMap<i64, SeriesInfo>,
+    /// Series Shoko could not answer for this time.
+    skipped: HashSet<i64>,
 }
 
 fn anime_series(id: i64, info: &SeriesInfo, files: &HashMap<i64, Vec<u32>>) -> Series {
@@ -492,15 +533,31 @@ async fn layout(
         }
     }
     // A few series at a time: one by one is slow for a large collection.
-    let series: HashMap<i64, SeriesInfo> = stream::iter(wanted)
-        .map(|id| async move {
-            series_info(client, library, id)
-                .await
-                .map(|info| (id, info))
-        })
+    let asked = wanted.len();
+    let answers: Vec<(i64, Result<SeriesInfo, &str>)> = stream::iter(wanted)
+        .map(|id| async move { (id, series_info(client, library, id).await) })
         .buffer_unordered(6)
-        .try_collect()
-        .await?;
+        .collect()
+        .await;
+    // One series Shoko cannot answer for must not cost all the others.
+    let mut series = HashMap::new();
+    let mut skipped = HashSet::new();
+    let mut why = STRANGE;
+    for (id, answer) in answers {
+        match answer {
+            Ok(info) => {
+                series.insert(id, info);
+            }
+            Err(REFUSED) => return Err(REFUSED),
+            Err(e) => {
+                why = e;
+                skipped.insert(id);
+            }
+        }
+    }
+    if asked > 0 && series.is_empty() {
+        return Err(why);
+    }
 
     let mut shows = Vec::new();
     let mut items: HashMap<u32, Placed> = HashMap::new();
@@ -514,12 +571,27 @@ async fn layout(
         ids.sort_unstable();
         ids.dedup();
         for id in ids {
-            let group = client.get(&format!("/api/v3/Group/{id}")).await?;
-            let members = client
-                .get(&format!(
-                    "/api/v3/Group/{id}/Series?recursive=true&includeDataFrom=AniDB"
-                ))
-                .await?;
+            let asked = async {
+                let group = client.get(&format!("/api/v3/Group/{id}")).await?;
+                let members = client
+                    .get(&format!(
+                        "/api/v3/Group/{id}/Series?recursive=true&includeDataFrom=AniDB"
+                    ))
+                    .await?;
+                Ok::<_, &str>((group, members))
+            };
+            let (group, members) = match asked.await {
+                Ok(found) => found,
+                Err(REFUSED) => return Err(REFUSED),
+                // Left where they were, rather than each made a show of its own.
+                Err(_) => {
+                    let theirs = series.iter().filter(|(_, s)| s.group == id);
+                    let theirs: Vec<i64> = theirs.map(|(id, _)| *id).collect();
+                    grouped.extend(theirs.iter().copied());
+                    skipped.extend(theirs);
+                    continue;
+                }
+            };
             // Members with nothing here still count, so season numbers are stable.
             let members: Vec<Series> = list(&members)
                 .iter()
@@ -585,11 +657,18 @@ async fn layout(
         shows,
         items: items.into_values().collect(),
         series,
+        skipped,
     })
 }
 
-/// Replaces what Shoko said last time. Text edited here is left alone.
-fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<()> {
+/// Replaces what Shoko said last time. Text edited here is left alone, and so
+/// are the items in `unread`, which Shoko could not answer for this time.
+fn store(
+    db: &mut Connection,
+    library: i64,
+    layout: Layout,
+    unread: &HashSet<i64>,
+) -> rusqlite::Result<()> {
     let tx = db.transaction()?;
     // Unlinked while Shoko was being read: leave it unlinked.
     let linked: bool = tx.query_row(
@@ -600,7 +679,8 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
     if !linked {
         return Ok(());
     }
-    let kept: HashSet<i64> = layout.items.iter().map(|p| p.item).collect();
+    let mut kept: HashSet<i64> = layout.items.iter().map(|p| p.item).collect();
+    kept.extend(unread);
     let before: Vec<i64> = tx
         .prepare(
             "SELECT m.item_id FROM item_meta m JOIN items i ON i.id = m.item_id
@@ -648,8 +728,11 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
         .query_map([library], |r| r.get(0))?
         .collect::<Result<_, _>>()?;
     for key in old.into_iter().filter(|k| !keys.contains(k.as_str())) {
+        // Unless something left unread still belongs to it.
         tx.execute(
-            "DELETE FROM show_meta WHERE library_id = ?1 AND series = ?2",
+            "DELETE FROM show_meta WHERE library_id = ?1 AND series = ?2 AND series NOT IN
+                 (SELECT m.show FROM item_meta m JOIN items i ON i.id = m.item_id
+                  WHERE i.library_id = ?1 AND m.show IS NOT NULL)",
             params![library, key],
         )?;
     }
@@ -723,21 +806,45 @@ fn store(db: &mut Connection, library: i64, layout: Layout) -> rusqlite::Result<
 
 /// Brings a linked library up to date. A failure leaves what was there.
 pub async fn sync(app: &Shared, library: i64, link: Link) -> Result<(), &'static str> {
-    let result = try_sync(app, library, link).await;
+    let client = Client::new(link)?;
+    let result = try_sync(app, library, &client).await;
+    // What Settings says: why it stopped, or what it had to leave out.
+    let trouble = client.trouble();
+    let note = match &result {
+        Ok(0) => None,
+        Ok(left) => Some(format!(
+            "{left} series could not be read and were left as they were ({trouble})"
+        )),
+        Err(why) if trouble.is_empty() => Some((*why).to_owned()),
+        Err(why) => Some(format!("{why} ({trouble})")),
+    };
+    if let Some(note) = &note {
+        eprintln!("Shoko for library {library}: {note}");
+    }
     let _ = app.db().execute(
         "UPDATE shoko_links SET error = ?2 WHERE library_id = ?1",
-        params![library, result.err()],
+        params![library, note],
     );
-    result
+    result.map(drop)
 }
 
-async fn try_sync(app: &Shared, library: i64, link: Link) -> Result<(), &'static str> {
+/// How many series had to be left out.
+async fn try_sync(app: &Shared, library: i64, client: &Client) -> Result<usize, &'static str> {
     const DATABASE: &str = "the database could not be written";
-    let client = Client::new(link)?;
-    let remote = files(&client).await?;
+    let remote = files(client).await?;
     let recognised = recognise(&app.db(), library, &remote).map_err(|_| DATABASE)?;
-    let layout = layout(&client, library, &recognised).await?;
-    store(&mut app.db(), library, layout).map_err(|_| DATABASE)
+    let layout = layout(client, library, &recognised).await?;
+    let left = layout.skipped.len();
+    let placed: HashSet<i64> = layout.items.iter().map(|p| p.item).collect();
+    let unread: HashSet<i64> = recognised
+        .iter()
+        .filter(|(item, episodes)| {
+            !placed.contains(item) && episodes.iter().any(|e| layout.skipped.contains(&e.0))
+        })
+        .map(|(item, _)| *item)
+        .collect();
+    store(&mut app.db(), library, layout, &unread).map_err(|_| DATABASE)?;
+    Ok(left)
 }
 
 fn require_anime(db: &Connection, library: i64) -> Reply<()> {
