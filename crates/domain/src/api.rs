@@ -261,6 +261,9 @@ pub struct MemberEdit {
     pub password: Option<String>,
     #[serde(default)]
     pub library_ids: Option<Vec<i64>>,
+    /// One library to allow or take away, leaving the others alone.
+    #[serde(default)]
+    pub library: Option<(i64, bool)>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -272,7 +275,7 @@ pub struct PasswordChange {
 /// A device someone is signed in on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Device {
-    pub id: i64,
+    pub id: String,
     pub name: String,
     /// Seconds since 1970 when it was last used, or 0 where unknown.
     pub seen: i64,

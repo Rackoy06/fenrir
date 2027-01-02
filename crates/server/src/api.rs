@@ -438,8 +438,8 @@ fn start_session(
     let token = auth::random_hex::<32>();
     db.execute("DELETE FROM sessions WHERE expires_at <= ?1", [now()])?;
     db.execute(
-        "INSERT INTO sessions (token_hash, user_id, expires_at, device, seen)
-         VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO sessions (token_hash, user_id, expires_at, device, seen, public_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             auth::digest(&token),
             user_id,
@@ -450,7 +450,9 @@ fn start_session(
                     .and_then(|v| v.to_str().ok())
                     .unwrap_or_default()
             ),
-            now()
+            now(),
+            // How the device is named when it is signed out from another.
+            auth::random_hex::<8>()
         ],
     )?;
     Ok(Json(Session {
@@ -529,15 +531,26 @@ async fn login(
     let stored = found
         .as_ref()
         .map_or_else(|| app.dummy_hash.clone(), |f| f.2.clone());
+    let checked = stored.clone();
     let matches =
         password_work(&app, move || auth::verify_password(&body.password, &stored)).await?;
     match found {
         Some((id, username, _, is_admin)) if matches => {
-            app.attempts
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .clear(&key);
-            start_session(&app.db(), id, username, is_admin, &headers)
+            app.clear_attempts(&key);
+            let db = app.db();
+            // The password may have been changed while it was being checked.
+            let still: bool = db.query_row(
+                "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1 AND password_hash = ?2)",
+                params![id, checked],
+                |r| r.get(0),
+            )?;
+            if !still {
+                return Err(Failure(
+                    StatusCode::UNAUTHORIZED,
+                    "wrong username or password",
+                ));
+            }
+            start_session(&db, id, username, is_admin, &headers)
         }
         _ => Err(Failure(
             StatusCode::UNAUTHORIZED,

@@ -2,7 +2,7 @@
 //! devices they are signed in on.
 
 use crate::api::{
-    Admin, App, Failure, NOT_FOUND, Reply, Shared, User, hash, password_work, throttle, validate,
+    Admin, Failure, NOT_FOUND, Reply, Shared, User, hash, password_work, throttle, validate,
 };
 use crate::auth;
 use axum::extract::{Path as UrlPath, State};
@@ -100,6 +100,9 @@ async fn edit(
     Json(body): Json<MemberEdit>,
 ) -> Reply<StatusCode> {
     ordinary(&app.db(), id)?;
+    // Who this is now, so that a slow request cannot land on a later account
+    // given the same number.
+    let was = password_of(&app.db(), id)?;
     let password_hash = match body.password {
         Some(password) => {
             validate("unchanged", &password)?;
@@ -110,6 +113,23 @@ async fn edit(
     let mut db = app.db();
     let tx = db.transaction()?;
     ordinary(&tx, id)?;
+    if password_of(&tx, id)? != was {
+        return Err(CHANGED);
+    }
+    if let Some((library, allowed)) = body.library {
+        match allowed {
+            true => tx
+                .execute(
+                    "INSERT OR IGNORE INTO user_libraries (user_id, library_id) VALUES (?1, ?2)",
+                    params![id, library],
+                )
+                .map_err(|_| Failure(StatusCode::BAD_REQUEST, "unknown library"))?,
+            false => tx.execute(
+                "DELETE FROM user_libraries WHERE user_id = ?1 AND library_id = ?2",
+                params![id, library],
+            )?,
+        };
+    }
     if let Some(libraries) = &body.library_ids {
         allow(&tx, id, libraries)?;
     }
@@ -149,30 +169,45 @@ async fn change_password(
     // Guessing from a signed-in device is limited like signing in.
     let key = format!("password:{}", user.id);
     throttle(&app, &key)?;
-    let stored: String = app.db().query_row(
-        "SELECT password_hash FROM users WHERE id = ?1",
-        [user.id],
-        |r| r.get(0),
-    )?;
-    if !password_work(&app, move || auth::verify_password(&body.current, &stored)).await? {
+    let stored = password_of(&app.db(), user.id)?;
+    let old = stored.clone();
+    if !password_work(&app, move || auth::verify_password(&body.current, &old)).await? {
         return Err(wrong);
     }
-    forget_attempts(&app, &key);
+    app.clear_attempts(&key);
     let password_hash = hash(&app, body.new).await?;
-    let db = app.db();
-    db.execute(
-        "UPDATE users SET password_hash = ?2 WHERE id = ?1",
-        params![user.id, password_hash],
+    let mut db = app.db();
+    let tx = db.transaction()?;
+    // Only if neither the password nor this sign-in was taken away meanwhile.
+    let changed = tx.execute(
+        "UPDATE users SET password_hash = ?2 WHERE id = ?1 AND password_hash = ?3
+             AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = ?4 AND user_id = ?1)",
+        params![user.id, password_hash, stored, user.session],
     )?;
-    db.execute(
+    if changed == 0 {
+        return Err(CHANGED);
+    }
+    tx.execute(
         "DELETE FROM sessions WHERE user_id = ?1 AND token_hash != ?2",
         params![user.id, user.session],
     )?;
+    tx.commit()?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-fn forget_attempts(app: &App, key: &str) {
-    app.clear_attempts(key);
+const CHANGED: Failure = Failure(
+    StatusCode::CONFLICT,
+    "the account changed meanwhile; try again",
+);
+
+fn password_of(db: &Connection, user: i64) -> Reply<String> {
+    db.query_row(
+        "SELECT password_hash FROM users WHERE id = ?1",
+        [user],
+        |r| r.get(0),
+    )
+    .optional()?
+    .ok_or(NOT_FOUND)
 }
 
 /// A browser's long description of itself, in a few words.
@@ -211,7 +246,7 @@ async fn devices(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Device
     let db = app.db();
     let found = db
         .prepare(
-            "SELECT rowid, COALESCE(device, 'Signed in before devices were noted'),
+            "SELECT public_id, COALESCE(device, 'Signed in before devices were noted'),
                  COALESCE(seen, 0), token_hash = ?2
              FROM sessions WHERE user_id = ?1 AND expires_at > unixepoch()
              ORDER BY token_hash != ?2, seen DESC",
@@ -231,10 +266,10 @@ async fn devices(State(app): State<Shared>, user: User) -> Reply<Json<Vec<Device
 async fn sign_out(
     State(app): State<Shared>,
     user: User,
-    UrlPath(id): UrlPath<i64>,
+    UrlPath(id): UrlPath<String>,
 ) -> Reply<StatusCode> {
     app.db().execute(
-        "DELETE FROM sessions WHERE rowid = ?1 AND user_id = ?2",
+        "DELETE FROM sessions WHERE public_id = ?1 AND user_id = ?2",
         params![id, user.id],
     )?;
     Ok(StatusCode::NO_CONTENT)

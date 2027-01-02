@@ -91,16 +91,9 @@ fn MemberRow(
                             input {
                                 r#type: "checkbox",
                                 checked: person.library_ids.contains(&library),
-                                onchange: {
-                                    let mut allowed = person.library_ids.clone();
-                                    move |e: FormEvent| {
-                                        allowed.retain(|l| *l != library);
-                                        if e.checked() {
-                                            allowed.push(library);
-                                        }
-                                        let edit = MemberEdit { library_ids: Some(allowed.clone()), password: None };
-                                        async move { on_done.call((api().edit_person(id, &edit).await, "Saved".into())) }
-                                    }
+                                onchange: move |e| async move {
+                                    let edit = MemberEdit { library: Some((library, e.checked())), ..MemberEdit::default() };
+                                    on_done.call((api().edit_person(id, &edit).await, "Saved".into()));
                                 },
                             }
                             "{title}"
@@ -121,7 +114,7 @@ fn MemberRow(
                         if password().is_empty() {
                             return;
                         }
-                        let edit = MemberEdit { password: Some(password()), library_ids: None };
+                        let edit = MemberEdit { password: Some(password()), ..MemberEdit::default() };
                         let done = api().edit_person(id, &edit).await;
                         if done.is_ok() {
                             password.set(String::new());
@@ -212,9 +205,15 @@ pub fn Account(api: Api) -> Element {
                     if !device.current {
                         button {
                             "aria-label": "Sign out {device.name}",
-                            onclick: move |_| async move {
-                                let _ = api().sign_out_device(Some(device.id)).await;
-                                devices.restart();
+                            onclick: {
+                                let id = device.id.clone();
+                                move |_| {
+                                    let id = id.clone();
+                                    async move {
+                                        let _ = api().sign_out_device(Some(id)).await;
+                                        devices.restart();
+                                    }
+                                }
                             },
                             "Sign out"
                         }

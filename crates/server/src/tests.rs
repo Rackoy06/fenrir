@@ -1334,6 +1334,14 @@ async fn family_accounts_see_only_what_they_are_given() {
     assert_eq!(status, StatusCode::NO_CONTENT);
     assert_eq!(s.items(&sam).await.len(), 1);
 
+    // One library at a time, leaving the rest alone.
+    let taken = json!({"library": [library["id"], false]});
+    s.call("PUT", &url, &token, taken).await;
+    assert_eq!(s.items(&sam).await.len(), 0);
+    let back = json!({"library": [library["id"], true]});
+    s.call("PUT", &url, &token, back).await;
+    assert_eq!(s.items(&sam).await.len(), 1);
+
     // The administrator is not changed or removed this way.
     let own = format!("/api/users/{admin}");
     let (status, _) = s.call("DELETE", &own, &token, Value::Null).await;

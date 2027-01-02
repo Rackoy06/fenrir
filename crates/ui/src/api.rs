@@ -179,7 +179,7 @@ impl Api {
     }
 
     /// One device, or with none given every device but this one.
-    pub async fn sign_out_device(&self, id: Option<i64>) -> Result<(), String> {
+    pub async fn sign_out_device(&self, id: Option<String>) -> Result<(), String> {
         let path = match id {
             Some(id) => format!("/api/devices/{id}"),
             None => "/api/devices".into(),

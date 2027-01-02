@@ -231,6 +231,11 @@ CREATE TABLE filler_lists (
 ALTER TABLE sessions ADD COLUMN device TEXT;
 ALTER TABLE sessions ADD COLUMN seen INTEGER;
 "#,
+    // A name for each session that is never given to another.
+    r#"
+ALTER TABLE sessions ADD COLUMN public_id TEXT;
+UPDATE sessions SET public_id = lower(hex(randomblob(8)));
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
