@@ -186,7 +186,16 @@ pub struct Smooth(pub Signal<bool>);
 fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
     let api = use_signal(|| api);
     let mut choices = use_resource(move || async move { api().preferences().await });
-    let hide = matches!(&*choices.read(), Some(Ok(c)) if c.hide_filler);
+    let saved = match &*choices.read() {
+        Some(Ok(saved)) => saved.clone(),
+        _ => Preferences::default(),
+    };
+    let hide = saved.hide_filler;
+    let (intro, credits) = (saved.skip_intro, saved.skip_credits);
+    let keep = move |wanted: Preferences| async move {
+        let _ = api().save_preferences(&wanted).await;
+        choices.restart();
+    };
     let Smooth(mut smooth) = use_context::<Smooth>();
     let crate::seasons::Compact(mut compact) = use_context::<crate::seasons::Compact>();
     let mut layout = move |narrow: bool| {
@@ -231,12 +240,59 @@ fn Motion(api: Api, on_change: EventHandler<()>) -> Element {
                     r#type: "checkbox",
                     checked: hide,
                     onchange: move |e| async move {
-                        let wanted = Preferences { hide_filler: e.checked() };
-                        let _ = api().save_preferences(&wanted).await;
-                        choices.restart();
+                        let wanted = Preferences { hide_filler: e.checked(), skip_intro: intro, skip_credits: credits };
+                        keep(wanted).await;
                         on_change.call(());
                     },
                 }
+            }
+            label { class: "setting",
+                div {
+                    span { "Intros and recaps" }
+                    small { "Only for you." }
+                }
+                SkipSelect {
+                    label: "Intros and recaps",
+                    value: intro,
+                    on_pick: move |skip_intro| async move {
+                        keep(Preferences { hide_filler: hide, skip_intro, skip_credits: credits }).await;
+                    },
+                }
+            }
+            label { class: "setting",
+                div {
+                    span { "Credits" }
+                    small { "At the end of an episode, skipping goes on to the next one." }
+                }
+                SkipSelect {
+                    label: "Credits",
+                    value: credits,
+                    on_pick: move |skip_credits| async move {
+                        keep(Preferences { hide_filler: hide, skip_intro: intro, skip_credits }).await;
+                    },
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn SkipSelect(label: &'static str, value: Skip, on_pick: EventHandler<Skip>) -> Element {
+    const CHOICES: [(Skip, &str, &str); 3] = [
+        (Skip::Ask, "ask", "Show a skip button"),
+        (Skip::Automatic, "automatic", "Skip by itself"),
+        (Skip::Never, "never", "Play them"),
+    ];
+    rsx! {
+        select {
+            "aria-label": label,
+            onchange: move |e| {
+                if let Some(found) = CHOICES.iter().find(|c| c.1 == e.value()) {
+                    on_pick.call(found.0);
+                }
+            },
+            for (choice, name, text) in CHOICES {
+                option { value: name, selected: choice == value, "{text}" }
             }
         }
     }
@@ -680,15 +736,17 @@ fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
     let ServerSettings {
         scan_minutes,
         sync_appearance,
+        find_intros,
     } = settings;
     rsx! {
-        label { class: "panel spread",
+        div { class: "panel settings-list",
+        label { class: "setting",
             "Check for new files automatically"
             select {
                 "aria-label": "Automatic scanning",
                 onchange: move |e| async move {
                     let Ok(scan_minutes) = e.value().parse() else { return };
-                    match api().save_settings(ServerSettings { scan_minutes, sync_appearance }).await {
+                    match api().save_settings(ServerSettings { scan_minutes, sync_appearance, find_intros }).await {
                         Ok(()) => notice.set("Saved".into()),
                         Err(e) => notice.set(e),
                     }
@@ -699,20 +757,36 @@ fn ScanSchedule(api: Api, notice: Signal<String>) -> Element {
                 }
             }
         }
-        label { class: "panel spread",
+        label { class: "setting",
             "Colours follow each person to their other devices"
             input {
                 r#type: "checkbox",
                 checked: sync_appearance,
                 onchange: move |e| async move {
                     let sync_appearance = e.checked();
-                    match api().save_settings(ServerSettings { scan_minutes, sync_appearance }).await {
+                    match api().save_settings(ServerSettings { scan_minutes, sync_appearance, find_intros }).await {
                         Ok(()) => notice.set("Saved".into()),
                         Err(e) => notice.set(e),
                     }
                     current.restart();
                 },
             }
+        }
+        label { class: "setting",
+            "Find intros and credits in TV and anime"
+            input {
+                r#type: "checkbox",
+                checked: find_intros,
+                onchange: move |e| async move {
+                    let find_intros = e.checked();
+                    match api().save_settings(ServerSettings { scan_minutes, sync_appearance, find_intros }).await {
+                        Ok(()) => notice.set("Saved".into()),
+                        Err(e) => notice.set(e),
+                    }
+                    current.restart();
+                },
+            }
+        }
         }
     }
 }

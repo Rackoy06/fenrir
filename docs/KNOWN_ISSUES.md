@@ -70,3 +70,10 @@
 - Arrow keys move within the poster grid only; the sidebar needs Tab, a pointer
   or touch.
 - Anime filler is matched by exact show title.
+- Intro and credit finding has only been tried on made-up sound, not real
+  episodes. It compares each episode with up to three neighbours in its season,
+  so a season with one episode gets nothing, and an opening that differs in
+  every episode is not found. Recaps come from chapters only. Listening reads
+  the first ten and last five minutes of each episode once; it waits while
+  anything is being converted, but not for a file being played as it is.
+- Files holding several episodes are not listened to.

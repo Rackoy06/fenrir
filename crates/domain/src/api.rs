@@ -78,6 +78,25 @@ pub struct ServerSettings {
     /// Whether people's colours follow their account to other devices.
     #[serde(default = "yes")]
     pub sync_appearance: bool,
+    /// Whether TV and anime are listened to for openings and endings.
+    #[serde(default = "yes")]
+    pub find_intros: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SegmentKind {
+    Recap,
+    Intro,
+    Credits,
+}
+
+/// A part of a film or episode that a viewer may want to skip.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub kind: SegmentKind,
+    pub start_ms: i64,
+    pub end_ms: i64,
 }
 
 fn yes() -> bool {
@@ -304,6 +323,38 @@ pub struct ShowName {
 pub struct Preferences {
     /// Leave anime filler episodes out of what this viewer is shown.
     pub hide_filler: bool,
+    /// What happens at an intro or recap.
+    #[serde(default)]
+    pub skip_intro: Skip,
+    /// What happens at the credits.
+    #[serde(default)]
+    pub skip_credits: Skip,
+}
+
+impl Segment {
+    /// Whether nothing of substance follows it.
+    pub fn runs_to_the_end(&self, duration_ms: i64) -> bool {
+        duration_ms > 0 && self.end_ms >= duration_ms - 20_000
+    }
+}
+
+impl Preferences {
+    pub fn skips(&self, kind: SegmentKind) -> Skip {
+        match kind {
+            SegmentKind::Credits => self.skip_credits,
+            SegmentKind::Intro | SegmentKind::Recap => self.skip_intro,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Skip {
+    Never,
+    /// A button to press.
+    #[default]
+    Ask,
+    Automatic,
 }
 
 /// What is in a film or episode's file.
@@ -489,6 +540,9 @@ pub struct PlayInfo {
     pub offset_ms: i64,
     /// Length of the whole film; 0 if unknown.
     pub duration_ms: i64,
+    /// Parts that may be skipped.
+    #[serde(default)]
+    pub segments: Vec<Segment>,
     pub audio: Vec<Track>,
     /// Text subtitles only; picture subtitles cannot be shown yet.
     pub subtitles: Vec<Track>,

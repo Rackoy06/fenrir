@@ -202,6 +202,17 @@ impl Api {
         self.change(Method::PUT, path, Some(choices)).await
     }
 
+    pub async fn segments(&self, item: i64) -> Result<Vec<Segment>, String> {
+        let path = format!("/api/items/{item}/segments");
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
+    /// An empty list goes back to what the server finds by itself.
+    pub async fn save_segments(&self, item: i64, segments: &[Segment]) -> Result<(), String> {
+        let path = format!("/api/items/{item}/segments");
+        self.change(Method::PUT, path, Some(&segments)).await
+    }
+
     pub async fn file_info(&self, item: i64) -> Result<FileInfo, String> {
         let path = format!("/api/items/{item}/file");
         self.json(Method::GET, &path, None::<&()>).await

@@ -236,6 +236,24 @@ ALTER TABLE sessions ADD COLUMN seen INTEGER;
 ALTER TABLE sessions ADD COLUMN public_id TEXT;
 UPDATE sessions SET public_id = lower(hex(randomblob(8)));
 "#,
+    // Where intros and credits are, and which episodes have been listened to.
+    r#"
+CREATE TABLE segments (
+    item_id INTEGER NOT NULL REFERENCES items ON DELETE CASCADE,
+    source TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    PRIMARY KEY (item_id, source, kind)
+);
+CREATE TABLE segment_done (
+    item_id INTEGER PRIMARY KEY REFERENCES items ON DELETE CASCADE,
+    size INTEGER NOT NULL,
+    peers INTEGER NOT NULL
+);
+ALTER TABLE user_prefs ADD COLUMN skip_intro TEXT NOT NULL DEFAULT 'ask';
+ALTER TABLE user_prefs ADD COLUMN skip_credits TEXT NOT NULL DEFAULT 'ask';
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

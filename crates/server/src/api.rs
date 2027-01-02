@@ -114,6 +114,13 @@ impl App {
             .unwrap_or(false)
     }
 
+    /// Whether anyone is being sent a converted stream just now.
+    pub(crate) fn converting(&self) -> bool {
+        self.conversions()
+            .values()
+            .any(|c| c.used.elapsed() < Duration::from_secs(120))
+    }
+
     fn conversions(&self) -> MutexGuard<'_, HashMap<String, play::Conversion>> {
         self.conversions.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -361,6 +368,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .merge(metadata::routes())
         .merge(shoko::routes())
         .merge(crate::accounts::routes())
+        .merge(crate::segments::routes())
         .with_state(app);
     let router = match web_dir {
         Some(dir) => router.fallback_service(ServeDir::new(dir)),
@@ -980,6 +988,7 @@ fn settings(db: &Connection) -> rusqlite::Result<ServerSettings> {
     Ok(ServerSettings {
         scan_minutes: stored.unwrap_or(DEFAULT_SCAN_MINUTES),
         sync_appearance: appearance::synced(db)?,
+        find_intros: crate::segments::wanted(db)?,
     })
 }
 
@@ -1008,6 +1017,11 @@ async fn put_settings(
         "INSERT INTO settings (key, value) VALUES ('sync_appearance', ?1)
          ON CONFLICT DO UPDATE SET value = excluded.value",
         [body.sync_appearance],
+    )?;
+    app.db().execute(
+        "INSERT INTO settings (key, value) VALUES ('find_intros', ?1)
+         ON CONFLICT DO UPDATE SET value = excluded.value",
+        [body.find_intros],
     )?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1335,16 +1349,26 @@ async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesC
 }
 
 async fn preferences(State(app): State<Shared>, user: User) -> Reply<Json<Preferences>> {
-    let hide_filler = app
+    let skip = |text: String| match text.as_str() {
+        "never" => Skip::Never,
+        "automatic" => Skip::Automatic,
+        _ => Skip::Ask,
+    };
+    let stored = app
         .db()
         .query_row(
-            "SELECT hide_filler FROM user_prefs WHERE user_id = ?1",
+            "SELECT hide_filler, skip_intro, skip_credits FROM user_prefs WHERE user_id = ?1",
             [user.id],
-            |r| r.get(0),
+            |r| {
+                Ok(Preferences {
+                    hide_filler: r.get(0)?,
+                    skip_intro: skip(r.get(1)?),
+                    skip_credits: skip(r.get(2)?),
+                })
+            },
         )
-        .optional()?
-        .unwrap_or(false);
-    Ok(Json(Preferences { hide_filler }))
+        .optional()?;
+    Ok(Json(stored.unwrap_or_default()))
 }
 
 async fn save_preferences(
@@ -1352,10 +1376,22 @@ async fn save_preferences(
     user: User,
     Json(body): Json<Preferences>,
 ) -> Reply<StatusCode> {
+    let skip = |choice| match choice {
+        Skip::Never => "never",
+        Skip::Ask => "ask",
+        Skip::Automatic => "automatic",
+    };
     app.db().execute(
-        "INSERT INTO user_prefs (user_id, hide_filler) VALUES (?1, ?2)
-         ON CONFLICT DO UPDATE SET hide_filler = excluded.hide_filler",
-        params![user.id, body.hide_filler],
+        "INSERT INTO user_prefs (user_id, hide_filler, skip_intro, skip_credits)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT DO UPDATE SET hide_filler = excluded.hide_filler,
+             skip_intro = excluded.skip_intro, skip_credits = excluded.skip_credits",
+        params![
+            user.id,
+            body.hide_filler,
+            skip(body.skip_intro),
+            skip(body.skip_credits)
+        ],
     )?;
     if body.hide_filler {
         crate::filler::update_all(&app);
@@ -1496,11 +1532,20 @@ async fn ticket(
 
 /// The item's file, provided the session may still see it. Resolved and
 /// checked to be inside its library folder.
-async fn media_path(app: &App, session: &str, item_id: i64) -> Reply<PathBuf> {
-    let (root, relative) = {
+pub(crate) async fn media_path(app: &App, session: &str, item_id: i64) -> Reply<PathBuf> {
+    {
         let db = app.db();
         let user = user_for(&db, session)?.ok_or(NOT_FOUND)?;
         require_item(&db, &user, item_id)?;
+    }
+    file_of(app, item_id).await
+}
+
+/// Where an item's file is, for the server's own work: nobody's permission is
+/// checked here.
+pub(crate) async fn file_of(app: &App, item_id: i64) -> Reply<PathBuf> {
+    let (root, relative) = {
+        let db = app.db();
         db.query_row(
             "SELECT fo.path, f.rel_path FROM edition_items ei
              JOIN files f ON f.edition_id = ei.edition_id AND f.present
@@ -1649,7 +1694,10 @@ async fn start_playing(
         ticket.url
     };
     app.allow_fonts(&ticket, &fonts);
+    let chapters = probe.as_ref().map_or(&[][..], |p| &p.chapters[..]);
+    let segments = crate::segments::combined(&app.db(), id, chapters)?;
     let listing = PlayInfo {
+        segments,
         how: "Playing the file as it is.".into(),
         url: ticket.clone(),
         converted: None,

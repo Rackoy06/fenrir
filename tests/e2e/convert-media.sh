@@ -26,3 +26,17 @@ rm -f "$subs" "$styled"
   -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine -t 30 \
   -c:v mpeg2video -c:a aac "$1/Old Disc Film.mkv"
 
+# A film whose chapters name its opening and credits, for the skip button.
+chapters="$(mktemp --suffix=.txt)"
+{
+  echo ';FFMETADATA1'
+  for part in '0 5000 Prologue' '5000 15000 OP' '15000 45000 Film' '45000 60000 Credits'; do
+    read -r from to title <<< "$part"
+    printf '[CHAPTER]\nTIMEBASE=1/1000\nSTART=%s\nEND=%s\ntitle=%s\n' "$from" "$to" "$title"
+  done
+} > "$chapters"
+"${FENRIR_FFMPEG:-ffmpeg}" -loglevel error -y \
+  -f lavfi -i testsrc=size=320x180:rate=25 -f lavfi -i sine -i "$chapters" -t 60 \
+  -map 0:v -map 1:a -map_chapters 2 \
+  -c:v libx264 -pix_fmt yuv420p -g 25 -c:a aac "$1/Chapter Film.mp4"
+rm -f "$chapters"

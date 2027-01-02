@@ -668,6 +668,101 @@ async fn unplayable_audio_is_converted() {
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
+/// Episodes with an opening and ending of their own making, so what is found can
+/// be checked. Needs ffmpeg, like the test above.
+#[tokio::test]
+async fn openings_and_endings_are_found_and_can_be_set_by_hand() {
+    use crate::fingerprint::{RATE, tests::tune};
+    let s = server();
+    let token = s.admin().await;
+    let (opening, ending) = (tune(1, 30.0), tune(2, 30.0));
+    let ffmpeg = std::env::var("FENRIR_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let picture = "color=size=64x36:rate=5";
+    for (number, before) in [(1, 10.0), (2, 25.0)] {
+        let sound = [
+            tune(10 + number, before),
+            opening.clone(),
+            tune(20 + number, 120.0),
+            ending.clone(),
+        ]
+        .concat();
+        assert_eq!(sound.len() % RATE, 0);
+        let raw = s.media.path().join("sound.raw");
+        let bytes: Vec<u8> = sound.iter().flat_map(|v| v.to_le_bytes()).collect();
+        fs::write(&raw, bytes).unwrap();
+        s.write(&format!("Show/Show S01E0{number}.txt"), b"");
+        let file = s.media.path().join(format!("Show/Show S01E0{number}.mkv"));
+        let made = std::process::Command::new(&ffmpeg)
+            .args([
+                "-loglevel",
+                "error",
+                "-f",
+                "s16le",
+                "-ar",
+                "8000",
+                "-ac",
+                "1",
+                "-i",
+            ])
+            .arg(&raw)
+            .args(["-f", "lavfi", "-i", picture, "-shortest"])
+            .args(["-c:v", "mpeg4", "-c:a", "aac"])
+            .arg(&file)
+            .status()
+            .is_ok_and(|status| status.success());
+        fs::remove_file(raw).unwrap();
+        if !made {
+            assert!(std::env::var("CI").is_err(), "CI must have ffmpeg");
+            eprintln!("skipped: no ffmpeg");
+            return;
+        }
+    }
+    let library = s.library(&token, s.media.path()).await;
+    let tv = json!({"name": "Shows", "media": "tv"});
+    s.call("PUT", &format!("/api/libraries/{library}"), &token, tv)
+        .await;
+    s.scan(&token, library).await;
+    crate::segments::update(&s.app, library).await;
+
+    let items = s.items(&token).await;
+    assert_eq!(items.len(), 2);
+    let first = items[0]["id"].as_i64().unwrap();
+    let url = format!("/api/items/{first}/segments");
+    let (status, found) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    let near = |v: &Value, seconds: i64| (v.as_i64().unwrap() - seconds * 1000).abs() < 2500;
+    assert_eq!(found[0]["kind"], "intro", "{found}");
+    assert!(
+        near(&found[0]["start_ms"], 10) && near(&found[0]["end_ms"], 40),
+        "{found}"
+    );
+    assert_eq!(found[1]["kind"], "credits", "{found}");
+    assert!(
+        near(&found[1]["start_ms"], 160) && near(&found[1]["end_ms"], 190),
+        "{found}"
+    );
+
+    // Set by hand: a new intro, and no credits after all.
+    let by_hand = json!([
+        {"kind": "intro", "start_ms": 1000, "end_ms": 2000},
+        {"kind": "credits", "start_ms": 0, "end_ms": 0},
+    ]);
+    let (status, _) = s.call("PUT", &url, &token, by_hand).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (_, now) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!(
+        now,
+        json!([{"kind": "intro", "start_ms": 1000, "end_ms": 2000}])
+    );
+    let backwards = json!([{"kind": "intro", "start_ms": 5000, "end_ms": 4000}]);
+    let (status, _) = s.call("PUT", &url, &token, backwards).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Back to what was found.
+    s.call("PUT", &url, &token, json!([])).await;
+    let (_, again) = s.call("GET", &url, &token, Value::Null).await;
+    assert_eq!(again, found);
+}
+
 /// Stands in for TMDB, answering only with the names used below.
 async fn fake_tmdb() -> String {
     use axum::extract::{Query, Request};

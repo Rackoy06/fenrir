@@ -94,6 +94,16 @@ fn clock(seconds: f64) -> String {
     }
 }
 
+/// The part being played `at` seconds into the stream, but not its last second,
+/// where skipping would be no use.
+fn part_at(info: &PlayInfo, at: f64) -> Option<Segment> {
+    let ms = (at * 1000.0) as i64 + info.offset_ms;
+    info.segments
+        .iter()
+        .find(|s| s.start_ms <= ms && ms < s.end_ms - 1000)
+        .copied()
+}
+
 /// One list in the audio and subtitles panel.
 #[component]
 fn Choices(
@@ -258,6 +268,12 @@ pub fn Player(
         Some(Ok(info)) => Some(info.clone()),
         _ => None,
     };
+    // What this viewer wants done at intros and credits.
+    let choices = use_resource(move || async move { api().preferences().await });
+    // Parts already skipped by themselves, so going back to one stays there.
+    let mut skipped = use_signal(Vec::<SegmentKind>::new);
+    // Left from the credits, which counts as having watched it.
+    let mut through = use_signal(|| false);
 
     let save = move || async move {
         let Some(info) = info() else { return };
@@ -276,7 +292,7 @@ pub fn Player(
         } else {
             duration + offset
         };
-        let watched = total > 0.0 && position / total >= 0.9;
+        let watched = through() || total > 0.0 && position / total >= 0.9;
         let position_ms = if watched {
             0
         } else {
@@ -358,6 +374,18 @@ pub fn Player(
              else v?.webkitEnterFullscreen?.();",
         );
     };
+    let past = move |part: Segment| async move {
+        let Some(found) = info() else { return };
+        let total = state.peek().total(&found);
+        if part.runs_to_the_end((total * 1000.0) as i64) {
+            if part.kind == SegmentKind::Credits && matches!(&*following.peek(), Some(Some(_))) {
+                through.set(true);
+                advance().await;
+            }
+        } else {
+            seek(part.end_ms as f64 / 1000.0).await;
+        }
+    };
     // The video says what it is doing a few times a second.
     use_future(move || async move {
         let mut reports = document::eval(REPORT);
@@ -377,7 +405,19 @@ pub fn Player(
                 ended_ticks.set(0);
             }
             if *state.peek() != now {
-                state.set(now);
+                state.set(now.clone());
+            }
+            if !now.paused
+                && !now.waiting
+                && heading.peek().is_none()
+                && let Some(found) = info()
+                && let Some(Ok(wanted)) = &*choices.peek()
+                && let Some(part) = part_at(&found, now.at)
+                && wanted.skips(part.kind) == Skip::Automatic
+                && !skipped.peek().contains(&part.kind)
+            {
+                skipped.write().push(part.kind);
+                past(part).await;
             }
             // Progress is kept as it goes, not only on pausing.
             if ticks.is_multiple_of(60) && !state.peek().paused {
@@ -468,6 +508,27 @@ pub fn Player(
     };
     let awake = now.paused || menu() || idle() < 12;
     let next = following.read().clone().flatten();
+    // The button for the intro or credits being played, if one is wanted.
+    let part = found
+        .as_ref()
+        .filter(|_| !now.ended && !menu() && heading().is_none())
+        .and_then(|f| {
+            let part = part_at(f, now.at)?;
+            let wanted = match &*choices.read() {
+                Some(Ok(wanted)) => wanted.skips(part.kind),
+                _ => Skip::Ask,
+            };
+            let to_end = part.runs_to_the_end((total * 1000.0) as i64);
+            let label = match part.kind {
+                SegmentKind::Intro => "Skip intro",
+                SegmentKind::Recap => "Skip recap",
+                SegmentKind::Credits if !to_end => "Skip credits",
+                SegmentKind::Credits => "Next episode",
+            };
+            // At the very end there is only somewhere to go if more follows.
+            let somewhere = !to_end || part.kind == SegmentKind::Credits && next.is_some();
+            (wanted != Skip::Never && somewhere).then_some((part, label))
+        });
     let number = match (item.season, item.episode) {
         (Some(season), Some(episode)) => Some(page::episode_label(season, episode)),
         _ => None,
@@ -777,6 +838,17 @@ pub fn Player(
                         }
                         p { class: "how", "{found.how}" }
                     }
+                }
+            }
+            if let Some((part, label)) = part {
+                button {
+                    class: "skip-part",
+                    onclick: move |_| {
+                        // The button goes away; the keys must still work.
+                        document::eval("document.querySelector('.player')?.focus();");
+                        past(part)
+                    },
+                    "{label}"
                 }
             }
             if let Some(next) = next.as_ref().filter(|_| now.ended && !dismissed()) {

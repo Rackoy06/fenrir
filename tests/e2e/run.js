@@ -329,6 +329,34 @@ async function conversion(page) {
   ok("convert: a picture the browser cannot decode is converted", true);
   await page.keyboard.press("Escape");
   await page.locator(".tile", { hasText: "Surround Film" }).waitFor();
+
+  // Skipping the opening, as the file's chapters mark it.
+  const time = () => page.evaluate(() => document.getElementById("player")?.currentTime ?? 0);
+  await page.getByRole("button", { name: /^Play .*Chapter Film/ }).click();
+  await page.getByRole("button", { name: "Skip intro" }).click({ timeout: 20000 });
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime >= 15, null, { timeout: 10000 });
+  ok("skip: a button jumps past the opening", (await time()) < 25);
+  await page.keyboard.press("Escape");
+  await page.locator(".tile", { hasText: "Chapter Film" }).waitFor();
+  const film = (await (await api("GET", `/items?library_id=${library.id}`)).json()).items.find((i) => i.title.includes("Chapter Film"));
+  await api("PUT", `/items/${film.id}/progress`, { position_ms: 0, watched: false, duration_ms: 0 });
+  await api("PUT", "/preferences", { hide_filler: false, skip_intro: "automatic", skip_credits: "ask" });
+  await page.reload();
+  await page.getByRole("navigation").getByRole("button", { name: "Convert" }).click();
+  await page.getByRole("button", { name: /^Play .*Chapter Film/ }).click();
+  await page.waitForFunction(() => document.getElementById("player")?.currentTime >= 15, null, { timeout: 12000 });
+  ok("skip: it can be left to skip by itself", true);
+  await page.keyboard.press("Escape");
+  await api("PUT", "/preferences", { hide_filler: false, skip_intro: "ask", skip_credits: "ask" });
+  await page.locator(".tile", { hasText: "Chapter Film" }).locator("strong").click();
+  await page.getByRole("button", { name: "More options" }).first().click();
+  await page.getByRole("menuitem", { name: "Intro and credits" }).click();
+  await page.getByLabel("Intro starts").waitFor();
+  ok("skip: the times can be seen and corrected", (await page.getByLabel("Intro starts").inputValue()) === "0:05" && (await page.getByLabel("Intro ends").inputValue()) === "0:15");
+  await page.screenshot({ path: `${shots}/web-markers.png` });
+  await page.keyboard.press("Escape");
+  await page.reload();
+
   await api("DELETE", `/libraries/${library.id}`);
   await page.reload();
   await tilesReady(page);
@@ -387,6 +415,8 @@ async function browser_(browser) {
   await first("TV");
   ok("web: libraries can be reordered", true);
   const rows = page.locator(".libraries > li");
+  // All three on screen first: a drag does not scroll the page for itself.
+  await rows.nth(2).evaluate((e) => e.scrollIntoView({ block: "end" }));
   await rows.nth(2).locator(".handle").dragTo(rows.nth(0));
   await first("Anime");
   ok("web: libraries can be dragged into order", (await order()).join() === "Anime,TV,Movies");

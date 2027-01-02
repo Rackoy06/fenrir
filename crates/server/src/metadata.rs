@@ -144,7 +144,10 @@ pub async fn fetch_library(app: &Shared, library: i64, again: bool) {
     fill_library(app, library, again).await;
     // Apart, as the filler lists are read slowly.
     let app = app.clone();
-    tokio::spawn(async move { crate::filler::update(&app, library).await });
+    tokio::spawn(async move {
+        crate::filler::update(&app, library).await;
+        crate::segments::update(&app, library).await;
+    });
 }
 
 async fn fill_library(app: &Shared, library: i64, again: bool) {

@@ -36,6 +36,15 @@ pub struct Probe {
     pub subtitle_tracks: Vec<Track>,
     /// Which of the attached files are fonts.
     pub fonts: Vec<usize>,
+    /// The named parts the file is divided into.
+    pub chapters: Vec<Chapter>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Chapter {
+    pub start_ms: i64,
+    pub end_ms: i64,
+    pub title: String,
 }
 
 /// More than any release carries; a limit on what one file can ask for.
@@ -181,6 +190,22 @@ fn parse(json: &[u8]) -> Option<Probe> {
             .take(MAX_FONTS)
             .collect(),
         duration_ms: (seconds * 1000.0) as i64,
+        chapters: value["chapters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|c| {
+                let at = |key: &str| {
+                    let seconds = c[key].as_str()?.parse::<f64>().ok()?;
+                    Some((seconds * 1000.0) as i64)
+                };
+                Some(Chapter {
+                    start_ms: at("start_time")?,
+                    end_ms: at("end_time")?,
+                    title: c["tags"]["title"].as_str().unwrap_or_default().to_owned(),
+                })
+            })
+            .collect(),
         video: video.and_then(name),
         width: video.and_then(|s| s["width"].as_i64()).unwrap_or(0),
         height: video.and_then(|s| s["height"].as_i64()).unwrap_or(0),
@@ -202,7 +227,7 @@ pub async fn probe(path: &Path) -> Option<Probe> {
         .args(["-v", "error", "-protocol_whitelist", "file"])
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,channels,pix_fmt,color_transfer,width,height:stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,attached_pic",
+            "format=duration:stream=codec_type,codec_name,channels,pix_fmt,color_transfer,width,height:stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,attached_pic:chapter=start_time,end_time:chapter_tags=title",
         ])
         .args(["-of", "json"])
         .arg(path)

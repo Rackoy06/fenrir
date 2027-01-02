@@ -5,9 +5,11 @@ mod auth;
 mod db;
 mod encoder;
 mod filler;
+mod fingerprint;
 mod metadata;
 mod play;
 mod scan;
+mod segments;
 mod shoko;
 mod subtitles;
 #[cfg(test)]

@@ -22,6 +22,8 @@ pub enum Action {
     Edit,
     Refresh,
     Match,
+    /// Set where the intro and credits are.
+    Markers,
     /// Look for new files in a library.
     Scan,
 }
@@ -219,6 +221,9 @@ pub fn Info(
     if found.kind != "other" {
         entries.push((Action::Refresh, "Update details"));
     }
+    if item().is_some() {
+        entries.push((Action::Markers, "Intro and credits"));
+    }
     if !found.shoko && matches!(found.kind.as_str(), "movie" | "show") {
         entries.push((Action::Match, "Fix wrong match"));
     }
@@ -315,6 +320,18 @@ pub fn Info(
                         details: found.clone(),
                         on_save: move |edit| async move {
                             done(api().edit_details(&target(), &edit).await);
+                        },
+                        on_cancel: move |_| panel.set(None),
+                    }
+                }
+                if panel() == Some(Action::Markers)
+                    && let Some(id) = target().item
+                {
+                    Markers {
+                        api: api(),
+                        item: id,
+                        on_save: move |parts: Vec<Segment>| async move {
+                            done(api().save_segments(id, &parts).await);
                         },
                         on_cancel: move |_| panel.set(None),
                     }
@@ -545,6 +562,118 @@ fn EditForm(
             label { "Description" textarea { rows: "5", value: "{overview}", oninput: move |e| overview.set(e.value()) } }
             div { class: "row",
                 button { r#type: "submit", class: "primary", "Save" }
+                button { r#type: "button", onclick: move |_| on_cancel.call(()), "Cancel" }
+            }
+        }
+    }
+}
+
+/// A time as typed, such as `1:30` or `1:02:03`, in milliseconds.
+fn time_ms(text: &str) -> Option<i64> {
+    let parts: Vec<&str> = text.trim().split(':').collect();
+    if parts.len() > 3 {
+        return None;
+    }
+    parts
+        .iter()
+        .try_fold(0i64, |total, part| {
+            let part: i64 = part.parse().ok().filter(|p| (0..100_000).contains(p))?;
+            Some(total * 60 + part)
+        })
+        .map(|seconds| seconds * 1000)
+}
+
+fn time_text(ms: i64) -> String {
+    let s = ms / 1000;
+    match s / 3600 {
+        0 => format!("{}:{:02}", s / 60, s % 60),
+        h => format!("{h}:{:02}:{:02}", s / 60 % 60, s % 60),
+    }
+}
+
+/// Where the intro and credits are, for the administrator to correct.
+#[component]
+fn Markers(
+    api: Api,
+    item: i64,
+    on_save: EventHandler<Vec<Segment>>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let api = use_signal(|| api);
+    let found = use_resource(move || async move { api().segments(item).await });
+    match &*found.read() {
+        None => rsx! { p { "Loading…" } },
+        Some(Err(e)) => rsx! { p { class: "error", "{e}" } },
+        Some(Ok(parts)) => rsx! {
+            MarkerForm { parts: parts.clone(), on_save, on_cancel }
+        },
+    }
+}
+
+#[component]
+fn MarkerForm(
+    parts: Vec<Segment>,
+    on_save: EventHandler<Vec<Segment>>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    let text = |kind: SegmentKind, end: bool| {
+        parts
+            .iter()
+            .find(|p| p.kind == kind)
+            .map_or_else(String::new, |p| {
+                time_text(if end { p.end_ms } else { p.start_ms })
+            })
+    };
+    let mut intro = use_signal(|| {
+        (
+            text(SegmentKind::Intro, false),
+            text(SegmentKind::Intro, true),
+        )
+    });
+    let mut credits = use_signal(|| {
+        (
+            text(SegmentKind::Credits, false),
+            text(SegmentKind::Credits, true),
+        )
+    });
+    let mut wrong = use_signal(|| false);
+    // Both empty says there is none; anything else must be two times in order.
+    let read = |kind: SegmentKind, (from, to): (String, String)| {
+        let (start_ms, end_ms) = match (from.trim(), to.trim()) {
+            ("", "") => (0, 0),
+            (from, to) => (time_ms(from)?, time_ms(to)?),
+        };
+        let none = from.trim().is_empty() && to.trim().is_empty();
+        (none || end_ms > start_ms).then_some(Segment {
+            kind,
+            start_ms,
+            end_ms,
+        })
+    };
+    rsx! {
+        form { class: "edit",
+            onsubmit: move |e: FormEvent| {
+                e.prevent_default();
+                match (read(SegmentKind::Intro, intro()), read(SegmentKind::Credits, credits())) {
+                    (Some(a), Some(b)) => on_save.call(vec![a, b]),
+                    _ => wrong.set(true),
+                }
+            },
+            p { class: "hint", "Times such as 1:30. Leave both empty if there is none." }
+            div { class: "row",
+                label { "Intro starts" input { value: "{intro().0}", oninput: move |e| intro.write().0 = e.value() } }
+                label { "Intro ends" input { value: "{intro().1}", oninput: move |e| intro.write().1 = e.value() } }
+            }
+            div { class: "row",
+                label { "Credits start" input { value: "{credits().0}", oninput: move |e| credits.write().0 = e.value() } }
+                label { "Credits end" input { value: "{credits().1}", oninput: move |e| credits.write().1 = e.value() } }
+            }
+            if wrong() {
+                p { class: "error", role: "alert", "Each one needs a start and a later end." }
+            }
+            div { class: "row",
+                button { r#type: "submit", class: "primary", "Save" }
+                button { r#type: "button", onclick: move |_| on_save.call(Vec::new()), "Find automatically" }
                 button { r#type: "button", onclick: move |_| on_cancel.call(()), "Cancel" }
             }
         }

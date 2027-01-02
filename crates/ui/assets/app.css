@@ -164,7 +164,7 @@ button.quick { position: absolute; top: 50%; left: 50%; translate: -50% -50%; wi
 .facts { flex: 1 1 24rem; max-width: 70rem; }
 .facts h2 { font-size: 2.6rem; font-weight: 700; }
 .meta { display: flex; flex-wrap: wrap; gap: .4rem 1.1rem; color: #c4c4cc; font-size: 1.05rem; margin: .6rem 0 1.4rem; }
-.info .row > button:not(.play), .info .row .dots { background: #ffffff1c; }
+.info .row > button:not(.play, .primary), .info .row .dots { background: #ffffff1c; }
 button.play { min-width: 9rem; min-height: 2.75rem; font-size: 1.05rem; }
 .overview { white-space: pre-line; max-width: 55rem; font-size: 1.05rem; line-height: 1.65; margin-top: 1.2rem; }
 /* Rows of cast, episodes and recommendations, scrolled by their arrows. */
@@ -270,6 +270,8 @@ button.control:has(.step) .icon { width: 2.4rem; height: 2.4rem; stroke-width: 1
 @keyframes spin { to { rotate: 360deg; } }
 .player .error.middle { position: absolute; z-index: 2; top: 40%; left: 0; right: 0; text-align: center; padding: 0 1.5rem; }
 .player .error.middle:empty { display: none; }
+.skip-part { position: absolute; z-index: 3; right: max(1.5rem, env(safe-area-inset-right)); bottom: 8.5rem; padding: .7rem 1.4rem; font-weight: 650; background: #16161ae6; color: #fff; border: 1px solid #ffffff59; border-radius: .4rem; box-shadow: 0 8px 24px #000a; }
+.skip-part:hover, .skip-part:focus-visible { background: #fff; color: #111; }
 .up-next { position: absolute; z-index: 5; right: max(1.5rem, env(safe-area-inset-right)); bottom: 9rem; display: flex; flex-direction: column; gap: .5rem; max-width: 22rem; padding: 1.1rem; background: #16161af2; border: 1px solid #ffffff1a; border-radius: .6rem; box-shadow: 0 14px 40px #000c; }
 .up-next small { color: #ffffff8c; }
 /* Plain subtitles stay clear of the controls. */
