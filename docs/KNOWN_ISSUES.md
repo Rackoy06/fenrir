@@ -88,3 +88,6 @@
   episode, or by film name and year; anything ambiguous is left alone. A Plex
   token carries the history of the person it belongs to. Ratings, playlists and
   collections are not brought over.
+- New files are noticed about a minute after they stop changing, when written
+  on the server's own machine. Files added to a network share from elsewhere,
+  and folders the system will not watch, wait for the scheduled scan.

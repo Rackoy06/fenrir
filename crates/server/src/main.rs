@@ -18,6 +18,7 @@ mod subtitles;
 mod tests;
 mod tmdb;
 mod tvdb;
+mod watch;
 
 use std::path::PathBuf;
 
@@ -54,6 +55,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("No account yet: the first one created becomes the administrator.");
     }
     tokio::spawn(api::scan_on_schedule(app.clone()));
+    tokio::spawn(watch::run(app.clone(), watch::QUIET));
     filler::keep_current(&app);
     let copying = app.clone();
     tokio::spawn(async move {

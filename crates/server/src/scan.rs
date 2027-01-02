@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 
 const VIDEO: &[&str] = &["mkv", "mp4", "m4v", "webm", "avi", "mov", "ts"];
+
+/// Whether a file's ending is one the scanner takes in.
+pub fn is_video(ending: &str) -> bool {
+    VIDEO.contains(&ending.to_ascii_lowercase().as_str())
+}
 const CHUNK: u64 = 64 * 1024;
 
 #[derive(Debug, Clone)]
@@ -99,7 +104,7 @@ pub fn plan(folders: &[(i64, Option<PathBuf>)], known: &[Known]) -> io::Result<P
                 .path()
                 .extension()
                 .and_then(|e| e.to_str())
-                .is_some_and(|e| VIDEO.contains(&e.to_ascii_lowercase().as_str()));
+                .is_some_and(is_video);
             if !entry.file_type().is_file() || !is_video {
                 continue;
             }

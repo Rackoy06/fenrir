@@ -163,9 +163,9 @@ async function films(page) {
   await call(page, "POST", `/libraries/${id}/folders`, { path: FILMS });
   await call(page, "POST", `/libraries/${id}/scan`);
   await page.reload();
-  await page.getByRole("heading", { name: "Movies" }).waitFor();
+  await page.getByRole("heading", { name: "Recently added in Movies" }).waitFor();
   await page.screenshot({ path: `${shots}/web-home.png` });
-  ok("home: a strip for each library", (await page.locator(".shelf-head h3").allTextContents()).includes("Movies"));
+  ok("home: a strip for each library", (await page.locator(".shelf-head h3").allTextContents()).includes("Recently added in Movies"));
   await goTo(page, "Movies");
   await page.getByRole("button", { name: "Collections" }).click();
   await page.locator(".card", { hasText: "Moon Collection" }).click();

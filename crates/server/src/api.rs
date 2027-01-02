@@ -961,7 +961,7 @@ impl Drop for Busy<'_> {
     }
 }
 
-async fn run_scan(app: &App, id: i64) -> Reply<ScanReport> {
+pub(crate) async fn run_scan(app: &App, id: i64) -> Reply<ScanReport> {
     app.busy().push(id);
     let _busy = Busy(app, id);
     let _one_at_a_time = app.scanning.lock().await;
@@ -1006,7 +1006,7 @@ async fn run_scan(app: &App, id: i64) -> Reply<ScanReport> {
 
 const DEFAULT_SCAN_MINUTES: i64 = 60;
 
-fn settings(db: &Connection) -> rusqlite::Result<ServerSettings> {
+pub(crate) fn settings(db: &Connection) -> rusqlite::Result<ServerSettings> {
     let stored = db
         .query_row(
             "SELECT value FROM settings WHERE key = 'scan_minutes'",

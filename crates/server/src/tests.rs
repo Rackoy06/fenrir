@@ -951,6 +951,30 @@ async fn watch_history_is_brought_over_without_undoing_anything() {
     assert!(half.iter().all(|i| i["watched"] == true), "{half:?}");
 }
 
+#[tokio::test]
+async fn a_file_that_arrives_is_picked_up_without_a_scan() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("First.mkv", b"first");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let quiet = std::time::Duration::from_millis(600);
+    let watching = tokio::spawn(crate::watch::run(s.app.clone(), quiet));
+    // Give it time to start looking.
+    tokio::time::sleep(quiet * 2).await;
+    s.write("Show/Second.mkv", b"second");
+    let mut found = 0;
+    for _ in 0..100 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        found = s.items(&token).await.len();
+        if found == 2 {
+            break;
+        }
+    }
+    watching.abort();
+    assert_eq!(found, 2);
+}
+
 /// Stands in for TMDB, answering only with the names used below.
 async fn fake_tmdb() -> String {
     use axum::extract::{Query, Request};

@@ -219,7 +219,7 @@ async fn listing(
             for library in libraries.into_iter().filter(|l| l.ready && !l.hidden) {
                 sections.push(Section {
                     items: api.newest(library.id, STRIP).await?,
-                    title: Some(library.name),
+                    title: Some(format!("Recently added in {}", library.name)),
                     season: None,
                     art: None,
                 });
