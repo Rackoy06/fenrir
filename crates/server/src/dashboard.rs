@@ -206,9 +206,22 @@ fn list(folder: &Path) -> Vec<Backup> {
     found
 }
 
+/// For the server's own user only. Best done, not relied on: some shares keep
+/// permissions of their own.
+fn private(path: &Path, mode: u32) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = (path, mode);
+}
+
 /// A complete copy of the database as it stands, safe to take while in use.
 fn copy(db: &Connection, folder: &Path, kind: &str) -> Result<String, String> {
     std::fs::create_dir_all(folder).map_err(|e| e.to_string())?;
+    private(folder, 0o700);
     let name = format!("fenrir-{kind}-{}.db", now());
     let to = folder.join(&name);
     // Written aside first, so a copy cut short is never taken for a whole one.
@@ -217,6 +230,7 @@ fn copy(db: &Connection, folder: &Path, kind: &str) -> Result<String, String> {
     let path = part.to_str().ok_or("the data folder's name is not text")?;
     db.execute("VACUUM INTO ?1", [path])
         .map_err(|e| e.to_string())?;
+    private(&part, 0o600);
     std::fs::rename(&part, &to).map_err(|e| e.to_string())?;
     Ok(name)
 }
@@ -254,7 +268,8 @@ fn existing(app: &App, name: &str) -> Reply<PathBuf> {
     // A name that parses holds no separators to climb out with.
     made_at(name).ok_or(NOT_FOUND)?;
     let path = backup_folder(app).join(name);
-    match path.is_file() {
+    // A link placed there is not followed.
+    match path.symlink_metadata().is_ok_and(|m| m.is_file()) {
         true => Ok(path),
         false => Err(NOT_FOUND),
     }
@@ -265,13 +280,14 @@ fn existing(app: &App, name: &str) -> Reply<PathBuf> {
 async fn allow_download(
     State(app): State<Shared>,
     _: Admin,
+    user: User,
     UrlPath(name): UrlPath<String>,
 ) -> Reply<Json<StreamTicket>> {
     existing(&app, &name)?;
     let token = crate::auth::random_hex::<32>();
     let mut downloads = app.downloads.lock().unwrap_or_else(|e| e.into_inner());
     downloads.retain(|_, d| d.1.elapsed() < Duration::from_secs(60));
-    downloads.insert(token.clone(), (name, Instant::now()));
+    downloads.insert(token.clone(), (name, Instant::now(), user.session));
     Ok(Json(StreamTicket {
         url: format!("/api/download/{token}"),
     }))
@@ -282,19 +298,31 @@ async fn download(
     UrlPath(token): UrlPath<String>,
     request: Request,
 ) -> Reply<Response> {
-    let name = app
+    let (name, _, session) = app
         .downloads
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .remove(&token)
         .filter(|d| d.1.elapsed() < Duration::from_secs(60))
-        .ok_or(NOT_FOUND)?
-        .0;
+        .ok_or(NOT_FOUND)?;
+    // Signing out, or losing the account, takes the address with it.
+    let still: bool = app.db().query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions s JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ?1 AND u.is_admin AND s.expires_at > unixepoch())",
+        [session],
+        |r| r.get(0),
+    )?;
+    if !still {
+        return Err(NOT_FOUND);
+    }
     let mut response = ServeFile::new(existing(&app, &name)?)
         .oneshot(request)
         .await
         .expect("infallible")
         .into_response();
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(value) = HeaderValue::from_str(&format!("attachment; filename=\"{name}\"")) {
         response
             .headers_mut()
@@ -312,39 +340,73 @@ async fn restore(
 ) -> Reply<StatusCode> {
     let from = existing(&app, &name)?;
     let to = app.data_dir().join(RESTORE);
-    tokio::fs::copy(from, to).await.map_err(|_| {
-        Failure(
+    // Copied aside and then renamed, so a half-written file is never waiting.
+    let aside = format!("{RESTORE}.{}", crate::auth::random_hex::<8>());
+    let part = app.data_dir().join(aside);
+    let staged = async {
+        tokio::fs::copy(from, &part).await?;
+        tokio::fs::rename(&part, to).await
+    };
+    if staged.await.is_err() {
+        let _ = tokio::fs::remove_file(&part).await;
+        return Err(Failure(
             StatusCode::INTERNAL_SERVER_ERROR,
             "the copy could not be put in place",
-        )
-    })?;
+        ));
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
 async fn keep_current(State(app): State<Shared>, _: Admin) -> Reply<StatusCode> {
-    let _ = tokio::fs::remove_file(app.data_dir().join(RESTORE)).await;
-    Ok(StatusCode::NO_CONTENT)
+    match tokio::fs::remove_file(app.data_dir().join(RESTORE)).await {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "the waiting copy could not be removed",
+        )),
+        _ => Ok(StatusCode::NO_CONTENT),
+    }
 }
 
-/// Whether a file is a Fenrir database this version can use.
+/// Whether a file is a Fenrir database this version can use. Tried on a copy,
+/// brought up to date and read as starting the server would.
 fn usable(path: &Path) -> Result<(), String> {
+    let clear = || {
+        for ending in ["check", "check-wal", "check-shm"] {
+            let _ = std::fs::remove_file(path.with_extension(ending));
+        }
+    };
+    clear();
+    let result = try_out(path, &path.with_extension("check"));
+    clear();
+    result
+}
+
+fn try_out(path: &Path, trial: &Path) -> Result<(), String> {
     let text = |e: rusqlite::Error| e.to_string();
-    let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(text)?;
-    let sound: String = db
-        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-        .map_err(text)?;
-    if sound != "ok" {
-        return Err("it is damaged".into());
+    std::fs::copy(path, trial).map_err(|e| e.to_string())?;
+    {
+        let db =
+            Connection::open_with_flags(trial, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(text)?;
+        let sound: String = db
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .map_err(text)?;
+        if sound != "ok" {
+            return Err("it is damaged".into());
+        }
+        let version: i64 = db
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .map_err(text)?;
+        if version == 0 || version > db::versions() as i64 {
+            return Err("it is from a newer Fenrir, or is not Fenrir's".into());
+        }
     }
-    let version: i64 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(text)?;
-    if version == 0 || version > db::versions() as i64 {
-        return Err("it is from a newer Fenrir, or is not Fenrir's".into());
-    }
+    let db = db::open(trial).map_err(text)?;
     let admin: bool = db
         .query_row(
-            "SELECT EXISTS (SELECT 1 FROM users WHERE is_admin)",
+            "SELECT EXISTS (SELECT 1 FROM users WHERE is_admin),
+                 (SELECT COUNT(*) FROM sessions) + (SELECT COUNT(*) FROM libraries)
+                 + (SELECT COUNT(*) FROM folders) + (SELECT COUNT(*) FROM items)
+                 + (SELECT COUNT(*) FROM files)",
             [],
             |r| r.get(0),
         )
@@ -401,9 +463,20 @@ pub fn apply_restore(data: &Path) {
     if let Err(e) = cleared {
         return refuse(e.to_string());
     }
-    // A log left beside the old database must not be replayed onto the new.
+    // The old database's log is folded into it and cleared away: a log left
+    // beside the new one must never be replayed onto it.
+    if current.is_file() {
+        let folded = Connection::open(&current)
+            .and_then(|db| db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)"));
+        if let Err(e) = folded {
+            return refuse(e.to_string());
+        }
+    }
     for ending in ["fenrir.db-wal", "fenrir.db-shm"] {
-        let _ = std::fs::remove_file(data.join(ending));
+        match std::fs::remove_file(data.join(ending)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return refuse(e.to_string()),
+            _ => {}
+        }
     }
     match std::fs::rename(&waiting, &current) {
         Ok(()) => eprintln!("restore: done; everyone signs in again"),

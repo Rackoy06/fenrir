@@ -258,6 +258,15 @@ ALTER TABLE user_prefs ADD COLUMN skip_credits TEXT NOT NULL DEFAULT 'ask';
     r#"
 ALTER TABLE segment_done ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0;
 "#,
+    // When something was unmarked in bulk, so older history is not brought back.
+    r#"
+CREATE TABLE unmarked (
+    user_id INTEGER NOT NULL REFERENCES users ON DELETE CASCADE,
+    item_id INTEGER NOT NULL REFERENCES items ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, item_id)
+);
+"#,
 ];
 
 /// How many changes of layout this version knows.

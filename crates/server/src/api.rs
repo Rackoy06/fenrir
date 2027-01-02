@@ -40,7 +40,7 @@ pub struct App {
     /// What each signed-in device is playing, by session.
     playing: Mutex<HashMap<String, crate::dashboard::Playing>>,
     /// Short-lived addresses for fetching a backup.
-    pub(crate) downloads: Mutex<HashMap<String, (String, Instant)>>,
+    pub(crate) downloads: Mutex<HashMap<String, (String, Instant, String)>>,
     pub(crate) started: Instant,
     /// Conversions in progress, by their unguessable id.
     conversions: Mutex<HashMap<String, play::Conversion>>,
@@ -1537,6 +1537,11 @@ async fn mark(State(app): State<Shared>, user: User, Json(body): Json<Marks>) ->
             tx.execute(
                 "DELETE FROM watched WHERE user_id = ?1 AND item_id = ?2",
                 params![user.id, id],
+            )?;
+            tx.execute(
+                "INSERT INTO unmarked (user_id, item_id, at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT DO UPDATE SET at = excluded.at",
+                params![user.id, id, now],
             )?;
         }
         tx.execute(

@@ -83,10 +83,17 @@ struct Other {
 impl Other {
     fn new(request: &ImportRequest) -> Reply<Other> {
         let base = request.url.trim().trim_end_matches('/').to_owned();
-        if !base.starts_with("http://") && !base.starts_with("https://") {
+        let plain = reqwest::Url::parse(&base).is_ok_and(|url| {
+            matches!(url.scheme(), "http" | "https")
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url.query().is_none()
+                && url.fragment().is_none()
+        });
+        if !plain {
             return Err(Failure(
                 StatusCode::BAD_REQUEST,
-                "the address must start with http:// or https://",
+                "give an address such as http://192.168.1.10:32400",
             ));
         }
         let token = request.token.trim().to_owned();
@@ -97,6 +104,7 @@ impl Other {
         // The token goes where it was sent and nowhere a reply points to.
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
             .timeout(Duration::from_secs(120))
             .build()
             .map_err(|_| UNREACHABLE)?;
@@ -152,7 +160,7 @@ async fn from_plex(other: &Other) -> Reply<Vec<Played>> {
         else {
             continue;
         };
-        for start in (0..MOST).step_by(PAGE) {
+        for start in (0..MOST.saturating_sub(found.len())).step_by(PAGE) {
             let page = other
                 .get(
                     &format!("/library/sections/{key}/all"),
@@ -357,9 +365,14 @@ fn only(items: impl IntoIterator<Item = i64>) -> Option<i64> {
 
 impl Index {
     fn find(&self, played: &Played) -> Option<i64> {
-        if let Some(here) = self.files.get(&played.file) {
+        if let Some(named) = self.files.get(&played.file) {
             // One file may hold several episodes, told apart by their numbers.
             let place = played.season.zip(played.episode);
+            // A file of the same name numbered otherwise is something else.
+            let here: Vec<&Here> = named
+                .iter()
+                .filter(|h| h.place.is_none() || place.is_none() || h.place == place)
+                .collect();
             let numbered = || {
                 here.iter()
                     .filter(|h| h.place.is_some() && h.place == place)
@@ -404,25 +417,43 @@ fn change(db: &Connection, user: i64, item: i64, played: &Played) -> rusqlite::R
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let place: Option<i64> = db
+    let place: Option<(i64, i64)> = db
         .query_row(
-            "SELECT r.position_ms FROM resume r
+            "SELECT r.position_ms, COALESCE(r.updated_at, 0) FROM resume r
              JOIN edition_items ei ON ei.edition_id = r.edition_id
              WHERE r.user_id = ?1 AND ei.item_id = ?2",
+            [user, item],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let unmarked: Option<i64> = db
+        .query_row(
+            "SELECT at FROM unmarked WHERE user_id = ?1 AND item_id = ?2",
             [user, item],
             |r| r.get(0),
         )
         .optional()?;
     // Watched here already, or changed here since.
-    if marked.is_some_and(|(watched, at)| watched || at > played.at_ms) {
+    if marked.is_some_and(|(watched, at)| watched || at > played.at_ms)
+        || unmarked.is_some_and(|at| at > played.at_ms)
+    {
         return Ok(Change::Nothing);
     }
-    Ok(if played.watched {
-        Change::Watched
-    } else if place.unwrap_or(0) == 0 {
-        Change::Position
-    } else {
-        Change::Nothing
+    if played.watched {
+        return Ok(Change::Watched);
+    }
+    // A file holding several episodes has one place for all of them, which
+    // another server's place in one of them says nothing about.
+    let shared: bool = db.query_row(
+        "SELECT COUNT(*) > 1 FROM edition_items WHERE edition_id IN
+             (SELECT edition_id FROM edition_items WHERE item_id = ?1)",
+        [item],
+        |r| r.get(0),
+    )?;
+    let free = place.is_none_or(|(at_ms, when)| at_ms == 0 && when <= played.at_ms);
+    Ok(match free && !shared {
+        true => Change::Position,
+        false => Change::Nothing,
     })
 }
 
@@ -448,7 +479,9 @@ fn bring(
         };
         db.execute(
             "INSERT INTO resume (user_id, edition_id, position_ms, updated_at, duration_ms)
-             SELECT ?1, edition_id, ?3, ?4, 0 FROM edition_items WHERE item_id = ?2
+             SELECT ?1, edition_id, ?3, ?4, 0 FROM edition_items e WHERE item_id = ?2
+                 AND (SELECT COUNT(*) FROM edition_items o
+                      WHERE o.edition_id = e.edition_id) = 1
              ON CONFLICT DO UPDATE SET position_ms = excluded.position_ms,
                  updated_at = excluded.updated_at",
             params![user, item, position, played.at_ms],
@@ -463,14 +496,13 @@ async fn import(
     Json(request): Json<ImportRequest>,
 ) -> Reply<Json<ImportReport>> {
     let user = request.into;
-    let there: bool = app.db().query_row(
-        "SELECT EXISTS (SELECT 1 FROM users WHERE id = ?1)",
-        [user],
-        |r| r.get(0),
-    )?;
-    if !there {
-        return Err(NOT_FOUND);
-    }
+    let name = |db: &Connection| -> rusqlite::Result<Option<String>> {
+        db.query_row("SELECT username FROM users WHERE id = ?1", [user], |r| {
+            r.get(0)
+        })
+        .optional()
+    };
+    let receiving = name(&app.db())?.ok_or(NOT_FOUND)?;
     let other = Other::new(&request)?;
     let played = match request.source {
         ImportSource::Plex => from_plex(&other).await?,
@@ -478,12 +510,18 @@ async fn import(
     };
     let mut db = app.db();
     let tx = db.transaction()?;
+    // Reading takes a while, and an account's number can pass to another.
+    if name(&tx)?.as_deref() != Some(receiving.as_str()) {
+        return Err(NOT_FOUND);
+    }
     let index = index(&tx, user)?;
     let mut report = ImportReport {
         found: played.len() as i64,
         applied: request.apply,
         ..ImportReport::default()
     };
+    // The same item can be listed twice; the latest word on it counts.
+    let mut matched: HashMap<i64, &Played> = HashMap::new();
     for one in &played {
         let Some(item) = index.find(one) else {
             report.unmatched += 1;
@@ -492,6 +530,12 @@ async fn import(
             }
             continue;
         };
+        let kept = matched.entry(item).or_insert(one);
+        if one.at_ms > kept.at_ms {
+            *kept = one;
+        }
+    }
+    for (item, one) in matched {
         let what = change(&tx, user, item, one)?;
         match what {
             Change::Watched => report.watched += 1,
