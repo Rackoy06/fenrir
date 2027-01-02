@@ -15,6 +15,9 @@ type Tiles = Signal<BTreeMap<usize, Rc<MountedData>>>;
 #[derive(Debug, Clone, PartialEq)]
 pub struct Section {
     pub title: Option<String>,
+    /// Which season this is, on a show's page, and its poster.
+    pub season: Option<i64>,
+    pub art: Option<String>,
     pub items: Vec<Item>,
 }
 
@@ -83,7 +86,15 @@ pub fn Shelves(
     rsx! {
         div { class: if wide { "shelves wide" } else { "shelves" }, onkeydown,
             for (number, (first, section)) in numbered.into_iter().enumerate() {
-                div { key: "{number}-{section.title:?}", class: "shelf",
+                div {
+                    key: "{number}-{section.title:?}",
+                    id: "season-{number}",
+                    class: if section.art.is_some() { "shelf beside" } else { "shelf" },
+                    match section.art.as_deref() {
+                        Some("") => rsx! { span { class: "season-art" } },
+                        Some(art) => rsx! { img { class: "season-art", src: "{art}", alt: "", loading: "lazy" } },
+                        None => rsx! {},
+                    }
                     if let Some(title) = &section.title {
                         div { class: "shelf-head",
                             h3 { "{title}" }

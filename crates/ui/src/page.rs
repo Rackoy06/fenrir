@@ -34,6 +34,8 @@ pub struct Nav {
     pub opened: Signal<Option<Item>>,
     /// The show being browsed: its library and name.
     pub show: Signal<Option<(i64, String)>>,
+    /// The season opened in a show's compact view.
+    pub season: Signal<Option<Option<i64>>>,
     /// The tile to focus on returning to a grid.
     pub last_focus: Signal<usize>,
     /// Chosen from a tile's menu, for the page to carry out.
@@ -50,6 +52,7 @@ impl Nav {
             Some(series) if item.episodes > 0 => {
                 self.last_focus.set(NO_TILE);
                 self.opened.set(None);
+                self.season.set(None);
                 self.show.set(Some((item.library_id, series)));
             }
             _ => self.opened.set(Some(item)),

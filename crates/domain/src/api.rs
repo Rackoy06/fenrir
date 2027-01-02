@@ -214,6 +214,9 @@ pub struct Details {
     /// Organised by Shoko, so there is no match to change here.
     pub shoko: bool,
     pub genres: Vec<String>,
+    /// A show's seasons that have a poster of their own, by number.
+    #[serde(default)]
+    pub season_posters: Vec<(i64, String)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

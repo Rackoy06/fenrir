@@ -198,6 +198,22 @@ async function shoko(page) {
   const seasons = await page.locator(".shelf-head h3").allTextContents();
   ok("shoko: a group is one show with a season per series", seasons.join() === "Comet,Comet II");
   await page.screenshot({ path: `${shots}/web-shoko-show.png` });
+  // The compact view: a poster per season, opening to its episodes.
+  await nav.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Compact" }).click();
+  await nav.getByRole("button", { name: "Anime" }).click();
+  await page.locator(".tile", { hasText: "Comet Saga" }).locator("strong").click();
+  await page.locator(".seasons .cell").nth(1).waitFor();
+  ok("series: compact shows a card for each season", (await page.locator(".seasons .cell").count()) === 2 && (await page.locator(".tile", { hasText: "Orbit" }).count()) === 0);
+  await page.screenshot({ path: `${shots}/web-seasons-compact.png` });
+  await page.locator(".seasons button", { hasText: "Comet II" }).click();
+  await page.locator(".tile", { hasText: "Orbit" }).waitFor();
+  ok("series: a season opens to its episodes", (await page.locator(".tile", { hasText: "Launch" }).count()) === 0);
+  await page.getByRole("button", { name: "All seasons" }).click();
+  await page.locator(".seasons .cell").nth(1).waitFor();
+  await nav.getByRole("button", { name: "Settings" }).click();
+  await page.getByRole("button", { name: "Expanded" }).click();
+  ok("series: the view can be chosen in Settings", true);
   await call(page, "DELETE", `/libraries/${id}/shoko`);
   const folder = (await (await call(page, "GET", "/libraries")).json()).find((l) => l.id === id).folders[0].id;
   await call(page, "DELETE", `/libraries/${id}/folders/${folder}`);

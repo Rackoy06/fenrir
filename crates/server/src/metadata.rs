@@ -521,6 +521,19 @@ fn store_show(
             similar_ids(found),
         ],
     )?;
+    if let Some(found) = found.filter(|f| !f.seasons.is_empty()) {
+        db.execute(
+            "DELETE FROM season_meta WHERE library_id = ?1 AND series = ?2",
+            params![library, series],
+        )?;
+        for (season, poster) in &found.seasons {
+            db.execute(
+                "INSERT OR IGNORE INTO season_meta (library_id, series, season, poster)
+                 VALUES (?1, ?2, ?3, ?4)",
+                params![library, series, season, poster],
+            )?;
+        }
+    }
     Ok(())
 }
 
@@ -697,7 +710,17 @@ async fn details(
         | Subject::Episode { file, .. }
         | Subject::Other { file, .. } => (file.clone(), Some(file.clone())),
     };
+    let season_posters = match &subject {
+        Subject::Show { library, series } => db
+            .prepare(
+                "SELECT season, poster FROM season_meta WHERE library_id = ?1 AND series = ?2",
+            )?
+            .query_map(params![library, series], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?,
+        _ => Vec::new(),
+    };
     Ok(Json(Details {
+        season_posters,
         kind: subject.kind().into(),
         matched: stored.tmdb_id.is_some(),
         title: stored.title.unwrap_or_else(|| name.clone()),
@@ -1134,6 +1157,7 @@ async fn fetched(app: &Shared, name: &str, path: &std::path::Path) -> Reply<Vec<
         // Cast photos are named inside the stored list.
         "SELECT EXISTS (SELECT 1 FROM item_meta WHERE poster = ?1 OR collection_poster = ?1
                  OR instr(cast_json, '\"' || ?1 || '\"') > 0)
+             OR EXISTS (SELECT 1 FROM season_meta WHERE poster = ?1)
              OR EXISTS (SELECT 1 FROM show_meta WHERE poster = ?1
                  OR instr(cast_json, '\"' || ?1 || '\"') > 0)",
         [name],

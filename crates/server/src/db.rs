@@ -203,6 +203,16 @@ CREATE INDEX item_meta_show ON item_meta (show);
     r#"
 ALTER TABLE resume ADD COLUMN duration_ms INTEGER NOT NULL DEFAULT 0;
 "#,
+    // A poster for each season of a show.
+    r#"
+CREATE TABLE season_meta (
+    library_id INTEGER NOT NULL REFERENCES libraries ON DELETE CASCADE,
+    series TEXT NOT NULL,
+    season INTEGER NOT NULL,
+    poster TEXT NOT NULL,
+    PRIMARY KEY (library_id, series, season)
+);
+"#,
 ];
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {

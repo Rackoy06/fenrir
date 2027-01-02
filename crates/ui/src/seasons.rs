@@ -1,0 +1,160 @@
+//! A show with several seasons, laid out one of two ways: compact, a poster per
+//! season which opens to its episodes; or expanded, every season down the page
+//! with its poster beside it.
+
+use crate::api::Api;
+use crate::grid::{Section, Shelves};
+use crate::icons::{Icon, Svg};
+use crate::page::{self, Nav};
+use dioxus::prelude::*;
+use fenrir_domain::api::*;
+
+/// Whether shows open compact; kept on this device.
+#[derive(Clone, Copy)]
+pub struct Compact(pub Signal<bool>);
+
+/// Where the viewer has got to, if they have started: the season with something
+/// part-way, or else the first with anything left to watch.
+fn current(sections: &[Section]) -> Option<usize> {
+    let started = sections
+        .iter()
+        .flat_map(|s| &s.items)
+        .any(|i| i.watched || i.position_ms > 0);
+    if !started {
+        return None;
+    }
+    let any = |wanted: fn(&Item) -> bool| sections.iter().position(|s| s.items.iter().any(wanted));
+    any(|i| !i.watched && i.position_ms > 0).or_else(|| any(|i| !i.watched))
+}
+
+/// Brings a season into view, unless the viewer moves first. Scrolling by hand
+/// while it glides also stops it.
+fn glide(season: usize) {
+    document::eval(&format!(
+        "let moved = false;
+         for (const e of ['wheel', 'touchstart', 'pointerdown', 'keydown'])
+             addEventListener(e, () => moved = true, {{ once: true, passive: true }});
+         setTimeout(() => {{
+             if (!moved) document.getElementById('season-{season}')?.scrollIntoView({{ behavior: 'smooth' }});
+         }}, 450);"
+    ));
+}
+
+#[component]
+pub fn Seasons(
+    api: Api,
+    library: i64,
+    series: String,
+    mut sections: Vec<Section>,
+    is_admin: bool,
+    nav: Nav,
+    on_change: EventHandler<()>,
+) -> Element {
+    let Compact(compact) = use_context::<Compact>();
+    let api = use_signal(|| api);
+    let mut chosen = nav.season;
+    // Only on arriving, not when coming back from an episode.
+    let arrived = use_hook(|| *nav.last_focus.peek() == page::NO_TILE);
+    let target = use_signal(|| Target {
+        item: None,
+        library: Some(library),
+        series: Some(series),
+    });
+    let details = use_resource(move || async move { api().details(&target()).await });
+    let (posters, poster) = match &*details.read() {
+        Some(Ok(found)) => (found.season_posters.clone(), found.poster.clone()),
+        _ => Default::default(),
+    };
+    for section in &mut sections {
+        let own = posters.iter().find(|p| Some(p.0) == section.season);
+        // Empty where there is no picture at all: its place is still kept.
+        section.art = Some(
+            own.map(|p| &p.1)
+                .or(poster.as_ref())
+                .map_or_else(String::new, |name| api().artwork(name)),
+        );
+    }
+
+    if !compact() {
+        let at = current(&sections);
+        return rsx! {
+            div {
+                onmounted: move |_| {
+                    if arrived && let Some(at) = at.filter(|at| *at > 0) {
+                        glide(at);
+                    }
+                },
+                Shelves { api: api(), sections, strips: false, wide: true, is_admin, nav, on_change }
+            }
+        };
+    }
+
+    if let Some(section) = sections
+        .iter()
+        .find(|s| chosen() == Some(s.season))
+        .cloned()
+    {
+        let title = section.title.clone().unwrap_or_default();
+        return rsx! {
+            div {
+                onkeydown: move |e: KeyboardEvent| {
+                    if matches!(e.key(), Key::Escape | Key::GoBack | Key::BrowserBack) {
+                        e.prevent_default();
+                        e.stop_propagation();
+                        chosen.set(None);
+                    }
+                },
+                div { class: "row",
+                    button { class: "quiet", onclick: move |_| chosen.set(None), Svg { icon: Icon::Back } "All seasons" }
+                    h3 { "{title}" }
+                }
+                Shelves {
+                    api: api(),
+                    sections: vec![Section { title: None, art: None, ..section }],
+                    strips: false,
+                    wide: true,
+                    is_admin,
+                    nav,
+                    on_change,
+                }
+            }
+        };
+    }
+
+    rsx! {
+        div { class: "grid seasons",
+            for section in sections {
+                {
+                    let number = section.season;
+                    let title = section.title.clone().unwrap_or_default();
+                    let count = section.items.len();
+                    let left = section.items.iter().filter(|i| !i.watched).count();
+                    rsx! {
+                        div { key: "{number:?}", class: "cell",
+                            button {
+                                class: "card",
+                                onclick: move |_| chosen.set(Some(number)),
+                                span { class: "poster",
+                                    if let Some(art) = section.art.as_ref().filter(|a| !a.is_empty()) {
+                                        img { src: "{art}", alt: "", loading: "lazy" }
+                                    } else {
+                                        span { class: "stand-in", "{title}" }
+                                    }
+                                    if left > 0 {
+                                        span { class: "badge", title: "Episodes to watch", "{left}" }
+                                    } else {
+                                        span { class: "badge tick", role: "img", "aria-label": "Watched", Svg { icon: Icon::Check } }
+                                    }
+                                }
+                                span { class: "caption",
+                                    strong { "{title}" }
+                                    small { if count == 1 { "1 episode" } else { "{count} episodes" } }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -48,6 +48,8 @@ pub struct Found {
     /// Also only by id: genres, and TMDB's ids of similar things.
     pub genres: Vec<String>,
     pub similar: Vec<i64>,
+    /// A show's seasons that have posters.
+    pub seasons: Vec<(i64, String)>,
     /// The film series it belongs to, and that series' poster.
     pub collection: Option<(String, Option<String>)>,
 }
@@ -145,6 +147,15 @@ fn found(value: &Value) -> Option<Found> {
             .into_iter()
             .flatten()
             .filter_map(|r| r["id"].as_i64())
+            .collect(),
+        seasons: value["seasons"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|s| {
+                let poster = image_name(s["poster_path"].as_str()?)?;
+                Some((s["season_number"].as_i64()?, poster))
+            })
             .collect(),
         collection: value["belongs_to_collection"]["name"].as_str().map(|name| {
             let poster = value["belongs_to_collection"]["poster_path"].as_str();

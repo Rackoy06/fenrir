@@ -69,6 +69,11 @@ nav button[aria-current="page"] { background: var(--raised); color: var(--fg); f
 .row .grow { flex: 1 1 12rem; }
 .toolbar { gap: .8rem; margin-bottom: 1.2rem; padding-bottom: .9rem; border-bottom: 1px solid var(--line); }
 .toolbar + .grid, .toolbar + .shelf .grid { margin-top: 0; }
+/* A season with its poster beside it. */
+.shelf.beside { display: grid; grid-template-columns: 11rem 1fr; column-gap: 1.4rem; align-items: start; scroll-margin-top: 1rem; }
+.season-art { display: block; grid-row: 1 / span 2; width: 100%; aspect-ratio: 2 / 3; object-fit: cover; border-radius: .35rem; background: var(--surface); position: sticky; top: 1rem; margin-top: .2rem; }
+.shelf.beside .shelf-head h3 { margin-top: 0; }
+@media (max-width: 40rem) { .shelf.beside { grid-template-columns: 4.5rem 1fr; column-gap: .8rem; } }
 .toolbar .entries { bottom: auto; top: calc(100% + .35rem); }
 .toolbar h2 { margin-right: auto; }
 .tabs { display: flex; gap: .15rem; padding: .2rem; background: var(--side); border: 1px solid var(--line); border-radius: calc(var(--radius) + .2rem); }

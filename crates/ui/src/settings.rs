@@ -183,9 +183,24 @@ pub struct Smooth(pub Signal<bool>);
 #[component]
 fn Motion() -> Element {
     let Smooth(mut smooth) = use_context::<Smooth>();
+    let crate::seasons::Compact(mut compact) = use_context::<crate::seasons::Compact>();
+    let mut layout = move |narrow: bool| {
+        crate::session::save_choice("compact", &narrow.to_string());
+        compact.set(narrow);
+    };
     rsx! {
-        h3 { "Movement" }
+        h3 { "Browsing" }
         div { class: "panel",
+            div { class: "row",
+                span { "Series view" }
+                div { class: "tabs", role: "group", "aria-label": "Series view",
+                    button { r#type: "button", "aria-pressed": "{!compact()}", onclick: move |_| layout(false), "Expanded" }
+                    button { r#type: "button", "aria-pressed": "{compact()}", onclick: move |_| layout(true), "Compact" }
+                }
+                small { class: "hint",
+                    if compact() { "A poster for each season, opening to its episodes." } else { "Every season down the page, opening at the one you are on." }
+                }
+            }
             label { class: "switch",
                 input {
                     r#type: "checkbox",

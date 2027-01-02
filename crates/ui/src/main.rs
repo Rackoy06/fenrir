@@ -7,6 +7,7 @@ mod grid;
 mod icons;
 mod page;
 mod player;
+mod seasons;
 mod session;
 mod settings;
 mod theme;
@@ -106,11 +107,17 @@ fn app() -> Element {
         playing,
         opened: use_signal(|| None::<Item>),
         show: use_signal(|| None::<(i64, String)>),
+        season: use_signal(|| None),
         last_focus: use_signal(|| 0usize),
         pending: use_signal(|| None),
     };
 
     let colours = theme::use_theme();
+    use_context_provider(|| {
+        seasons::Compact(Signal::new(
+            session::load_choice("compact").as_deref() == Some("true"),
+        ))
+    });
     // Whether screens ease in or simply appear; kept on this device.
     let smooth = use_context_provider(|| {
         settings::Smooth(Signal::new(
@@ -169,7 +176,14 @@ async fn listing(
     libraries: Vec<Library>,
     search: String,
 ) -> Result<Listing, String> {
-    let one = |items| vec![Section { title: None, items }];
+    let one = |items| {
+        vec![Section {
+            title: None,
+            season: None,
+            art: None,
+            items,
+        }]
+    };
     if let Some((library, name)) = show {
         let found = api
             .items(Some(library), &sort, unwatched, Some(&name))
@@ -193,12 +207,16 @@ async fn listing(
         _ => {
             let mut sections = vec![Section {
                 title: Some(grid::CONTINUING.into()),
+                season: None,
+                art: None,
                 items: api.continue_watching().await?,
             }];
             for library in libraries.into_iter().filter(|l| l.ready && !l.hidden) {
                 sections.push(Section {
                     items: api.newest(library.id, STRIP).await?,
                     title: Some(library.name),
+                    season: None,
+                    art: None,
                 });
             }
             sections.retain(|s| !s.items.is_empty());
@@ -228,6 +246,8 @@ fn by_season(items: Vec<Item>) -> Vec<Section> {
                 item.season,
                 Section {
                     title,
+                    season: item.season,
+                    art: None,
                     items: Vec::new(),
                 },
             ));
@@ -645,6 +665,20 @@ fn Home(
                                 Listing::Home(sections) if sections.is_empty() => rsx! { p { class: "hint", "Nothing here yet." } },
                                 Listing::Home(sections) => rsx! {
                                     Shelves { api: api_signal(), sections, strips: true, wide: false, is_admin, nav, on_change: changed }
+                                },
+                                Listing::Posters(sections) if show().is_some() && sections.len() > 1 => rsx! {
+                                    for (library, series) in show() {
+                                        seasons::Seasons {
+                                            key: "{library}/{series}",
+                                            api: api_signal(),
+                                            library,
+                                            series,
+                                            sections: sections.clone(),
+                                            is_admin,
+                                            nav,
+                                            on_change: changed,
+                                        }
+                                    }
                                 },
                                 Listing::Posters(sections) => rsx! {
                                     Shelves { api: api_signal(), sections, strips: false, wide: show().is_some(), is_admin, nav, on_change: changed }

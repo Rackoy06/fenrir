@@ -195,6 +195,13 @@ impl Client {
                     })
                 })
                 .collect(),
+            seasons: data["seasons"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|s| s["type"]["type"] == "official")
+                .filter_map(|s| Some((s["number"].as_i64()?, image_name(s["image"].as_str()?)?)))
+                .collect(),
             genres: data["genres"]
                 .as_array()
                 .into_iter()
