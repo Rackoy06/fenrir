@@ -163,10 +163,12 @@ fn run(first: &Print, second: &Print, shift: isize) -> Option<Shared> {
     let mut current: Option<(usize, usize)> = None;
     for at in 0..differences.len() {
         let around = &differences[at..differences.len().min(at + AVERAGE)];
-        let heard: Vec<u32> = around.iter().flatten().copied().collect();
-        let alike = differences[at].is_some()
-            && heard.len() * 2 >= around.len()
-            && heard.iter().sum::<u32>() <= ALIKE * heard.len() as u32;
+        let (heard, total) = around
+            .iter()
+            .flatten()
+            .fold((0, 0), |(heard, total), bits| (heard + 1, total + bits));
+        let alike =
+            differences[at].is_some() && heard * 2 >= around.len() && total <= ALIKE * heard as u32;
         if !alike {
             continue;
         }

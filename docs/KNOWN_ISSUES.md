@@ -77,3 +77,9 @@
   the first ten and last five minutes of each episode once; it waits while
   anything is being converted, but not for a file being played as it is.
 - Files holding several episodes are not listened to.
+- Restoring a backup takes effect when the container is restarted. It signs
+  everyone out, and does not include downloaded artwork, which is fetched again.
+  Backups sit in the same folder as the database: download one now and then if
+  that disk is the only copy.
+- "Now playing" is what players report. One that is closed without saying so
+  stays listed for five minutes.

@@ -444,6 +444,7 @@ async function browser_(browser) {
   await sam.getByRole("button", { name: /sign in/i }).click();
   await sam.getByRole("navigation").getByRole("button", { name: "Settings" }).click();
   await sam.getByText("This device").waitFor();
+  ok("dashboard: only the administrator has it", (await sam.getByRole("button", { name: "Dashboard" }).count()) === 0);
   ok("people: they sign in, and see no server settings", (await sam.getByRole("heading", { name: "People" }).count()) === 0);
   await page.screenshot({ path: `${shots}/web-people.png`, fullPage: true });
   const group = page.getByRole("group", { name: "sam" });
@@ -457,6 +458,16 @@ async function browser_(browser) {
   await nav.filter({ hasText: "TV" }).click();
   await metadata(page);
   await browseAndPlay(page, "web");
+
+  await page.getByRole("button", { name: "Dashboard" }).click();
+  await page.getByRole("button", { name: "Back up now" }).click();
+  await page.getByText("Backed up.").waitFor();
+  const saved = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download" }).first().click();
+  ok("dashboard: a backup can be made and downloaded", /^fenrir-manual-\d+\.db$/.test((await saved).suggestedFilename()));
+  await page.screenshot({ path: `${shots}/web-dashboard.png`, fullPage: true });
+  await nav.filter({ hasText: "TV" }).click();
+  await openShow(page);
 
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.locator(".tile", { hasText: "Colour Bars" }).waitFor();

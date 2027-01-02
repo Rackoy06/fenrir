@@ -2,6 +2,7 @@ mod accounts;
 mod api;
 mod appearance;
 mod auth;
+mod dashboard;
 mod db;
 mod encoder;
 mod filler;
@@ -33,6 +34,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     std::fs::create_dir_all(&data)?;
     let transcode = var("FENRIR_TRANSCODE_DIR").map(PathBuf::from);
+    dashboard::apply_restore(&data);
+    if data.join("fenrir.db").is_file() {
+        dashboard::before_update(&data);
+    }
     let app = api::App::new(
         db::open(&data.join("fenrir.db"))?,
         transcode.unwrap_or_else(|| data.join("transcode")),
@@ -49,6 +54,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     tokio::spawn(api::scan_on_schedule(app.clone()));
     filler::keep_current(&app);
+    let copying = app.clone();
+    tokio::spawn(async move {
+        loop {
+            // Ten minutes after starting, then hourly.
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            let app = copying.clone();
+            let _ = tokio::task::spawn_blocking(move || dashboard::daily(&app)).await;
+            tokio::time::sleep(std::time::Duration::from_secs(3000)).await;
+        }
+    });
     axum::serve(listener, api::router(app, web))
         .with_graceful_shutdown(shutdown())
         .await?;

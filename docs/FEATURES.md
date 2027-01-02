@@ -42,6 +42,8 @@ in its target setting. Anything not listed is not started.
 | Per-user library access, admin-only management | Verified (API tests) |
 | Family accounts in Settings: add, remove, set passwords, choose libraries; change own password; see and sign out devices | Verified (API and end-to-end tests) |
 | Skip intro, recap and credits: from chapter names, by comparing episodes' sound, or set by hand; button or automatic, per viewer | Verified with synthetic files (server and browser tests); not yet on real releases |
+| Administrator's dashboard: who is watching and how, library sizes, scan and listening progress | Verified by API and browser tests |
+| Database backups: daily and on demand, download, restore at restart | Verified by API and browser tests; restore not yet tried in the container |
 | Incremental read-only scan; rename, outage and replacement handling | Verified (API tests) |
 | Direct file streaming with ranges and revocable tickets | Verified |
 | Per-user watched state, resume position, unwatched counts | Verified (API); UI verified for progress badge |

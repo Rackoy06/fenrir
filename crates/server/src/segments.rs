@@ -15,9 +15,10 @@ use axum::routing::get;
 use axum::{Json, Router};
 use fenrir_domain::api::{Segment, SegmentKind};
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
 
@@ -33,6 +34,21 @@ const LONGEST_CREDITS: f64 = 450.0;
 
 /// Examining files reads a lot from disk, so one thing at a time.
 static WORKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+/// Files that could not be read, so they are not tried again every hour. A
+/// restart tries once more, in case the trouble has passed.
+static UNREADABLE: Mutex<Option<HashSet<Revision>>> = Mutex::new(None);
+
+/// An item and the size and time of the file it was read from.
+type Revision = (i64, i64, i64);
+
+fn unreadable(revision: Revision, mark: bool) -> bool {
+    let mut seen = UNREADABLE.lock().unwrap_or_else(|e| e.into_inner());
+    let seen = seen.get_or_insert_default();
+    match mark {
+        true => !seen.insert(revision),
+        false => seen.contains(&revision),
+    }
+}
 
 const KINDS: [(SegmentKind, &str); 3] = [
     (SegmentKind::Recap, "recap"),
@@ -201,15 +217,17 @@ struct Episode {
     id: i64,
     season: (String, i64),
     size: i64,
-    /// The size and number of neighbours when it was last listened to.
-    done: Option<(i64, i64)>,
+    mtime: i64,
+    /// The size, time and number of neighbours when it was last listened to.
+    done: Option<(i64, i64, i64)>,
     missing: bool,
 }
 
 fn episodes(db: &Connection, library: i64) -> rusqlite::Result<Vec<Episode>> {
     db.prepare(
         "SELECT i.id, COALESCE(m.show, i.series), COALESCE(m.season, -1), f.size, d.size, d.peers,
-             (SELECT COUNT(*) FROM segments s WHERE s.item_id = i.id AND s.source = 'audio')
+             (SELECT COUNT(*) FROM segments s WHERE s.item_id = i.id AND s.source = 'audio'),
+             f.mtime, d.mtime
          FROM items i
          JOIN edition_items ei ON ei.item_id = i.id
          JOIN files f ON f.id = (SELECT MIN(f2.id) FROM edition_items e2
@@ -230,7 +248,11 @@ fn episodes(db: &Connection, library: i64) -> rusqlite::Result<Vec<Episode>> {
             id: r.get(0)?,
             season: (r.get(1)?, r.get(2)?),
             size: r.get(3)?,
-            done: done.zip(peers),
+            mtime: r.get(7)?,
+            done: match (done, peers, r.get::<_, Option<i64>>(8)?) {
+                (Some(size), Some(peers), Some(mtime)) => Some((size, mtime, peers)),
+                _ => None,
+            },
             missing: r.get::<_, i64>(6)? < 2,
         })
     })?
@@ -243,7 +265,9 @@ fn due(episode: &Episode, season: usize) -> bool {
     let others = season.saturating_sub(1).min(3) as i64;
     match episode.done {
         None => others > 0,
-        Some((size, peers)) => size != episode.size || episode.missing && peers < others,
+        Some((size, mtime, peers)) => {
+            (size, mtime) != (episode.size, episode.mtime) || episode.missing && peers < others
+        }
     }
 }
 
@@ -292,6 +316,19 @@ async fn listen(path: &Path, from: f64, seconds: f64) -> Option<Print> {
     })
     .await
     .ok()
+}
+
+/// What the two share in their openings and in their endings. Comparing is
+/// arithmetic enough to be kept off the threads that answer requests.
+async fn compare(mine: Arc<Heard>, theirs: Arc<Heard>) -> [Option<fingerprint::Shared>; 2] {
+    tokio::task::spawn_blocking(move || {
+        [
+            fingerprint::shared(&mine.opening, &theirs.opening, LEAST),
+            fingerprint::shared(&mine.ending, &theirs.ending, LEAST),
+        ]
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// One episode's two ends, as heard.
@@ -345,7 +382,7 @@ pub async fn update(app: &App, library: i64) {
     };
     for season in all.chunk_by(|a, b| a.season == b.season) {
         // Each episode is heard once, however many others it is compared with.
-        let mut heard: HashMap<i64, Option<Heard>> = HashMap::new();
+        let mut heard: HashMap<i64, Option<Arc<Heard>>> = HashMap::new();
         for (at, episode) in season.iter().enumerate() {
             if !due(episode, season.len()) {
                 continue;
@@ -362,7 +399,7 @@ pub async fn update(app: &App, library: i64) {
                 .take(3)
                 .collect();
             // Someone watching comes first.
-            while app.converting() {
+            while app.watching() && wanted(&app.db()).unwrap_or(false) {
                 tokio::time::sleep(Duration::from_secs(30)).await;
             }
             if !wanted(&app.db()).unwrap_or(false) {
@@ -375,12 +412,17 @@ pub async fn update(app: &App, library: i64) {
             let chapters = from_chapters(&probe.chapters);
             let named = |kind| chapters.iter().any(|s| s.kind == kind);
             let settled = named(SegmentKind::Intro) && named(SegmentKind::Credits);
+            let revision = (episode.id, episode.size, episode.mtime);
+            if unreadable(revision, false) {
+                continue;
+            }
+            let mut compared = 0;
             let mut intro: Option<(f64, f64)> = None;
             let mut credits: Option<(f64, f64)> = None;
             // Without sound there is nothing to compare.
             if !settled && length > 2.0 * LEAST && probe.audio.is_some() {
                 if let std::collections::hash_map::Entry::Vacant(slot) = heard.entry(episode.id) {
-                    slot.insert(hear(&path, length).await);
+                    slot.insert(hear(&path, length).await.map(Arc::new));
                 }
                 for other in &others {
                     if intro.is_some() && credits.is_some() {
@@ -393,29 +435,33 @@ pub async fn update(app: &App, library: i64) {
                             }
                             None => None,
                         };
-                        slot.insert(found);
+                        slot.insert(found.map(Arc::new));
                     }
                     let (Some(Some(mine)), Some(Some(theirs))) =
                         (heard.get(&episode.id), heard.get(&other.id))
                     else {
                         continue;
                     };
-                    let opening = fingerprint::shared(&mine.opening, &theirs.opening, LEAST);
+                    compared += 1;
+                    let [opening, ending] = compare(mine.clone(), theirs.clone()).await;
                     if let Some(found) = opening.filter(|f| f.seconds <= LONGEST_INTRO) {
                         longer(&mut intro, found.first, found.seconds);
                     }
-                    let ending = fingerprint::shared(&mine.ending, &theirs.ending, LEAST);
                     if let Some(found) = ending.filter(|f| f.seconds <= LONGEST_CREDITS) {
                         longer(&mut credits, mine.ending_from + found.first, found.seconds);
                     }
                 }
                 // Failing to read it at all is not an answer to remember.
                 if matches!(heard.get(&episode.id), Some(None)) {
+                    unreadable(revision, true);
                     continue;
                 }
             }
             let found = [(SegmentKind::Intro, intro), (SegmentKind::Credits, credits)];
-            if let Err(e) = keep(app, episode, others.len(), &found) {
+            // Only neighbours actually compared with count: one that could not
+            // be read is tried again another time.
+            let peers = if settled { others.len() } else { compared };
+            if let Err(e) = keep(app, episode, peers, &found) {
                 eprintln!("intros for library {library}: {e}");
                 return;
             }
@@ -431,10 +477,12 @@ fn keep(
 ) -> rusqlite::Result<()> {
     let mut db = app.db();
     let tx = db.transaction()?;
-    // The episode may have been removed while it was being listened to.
+    // The episode may have been removed or replaced while it was listened to.
     let here: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM items WHERE id = ?1)",
-        [episode.id],
+        "SELECT EXISTS (SELECT 1 FROM edition_items ei
+             JOIN files f ON f.edition_id = ei.edition_id AND f.present
+             WHERE ei.item_id = ?1 AND f.size = ?2 AND f.mtime = ?3)",
+        params![episode.id, episode.size, episode.mtime],
         |r| r.get(0),
     )?;
     if !here {
@@ -459,9 +507,10 @@ fn keep(
         }
     }
     tx.execute(
-        "INSERT INTO segment_done (item_id, size, peers) VALUES (?1, ?2, ?3)
-         ON CONFLICT DO UPDATE SET size = excluded.size, peers = excluded.peers",
-        params![episode.id, episode.size, peers as i64],
+        "INSERT INTO segment_done (item_id, size, peers, mtime) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT DO UPDATE SET size = excluded.size, peers = excluded.peers,
+             mtime = excluded.mtime",
+        params![episode.id, episode.size, peers as i64, episode.mtime],
     )?;
     tx.commit()
 }

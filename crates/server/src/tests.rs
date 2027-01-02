@@ -763,6 +763,98 @@ async fn openings_and_endings_are_found_and_can_be_set_by_hand() {
     assert_eq!(again, found);
 }
 
+#[tokio::test]
+async fn the_dashboard_shows_viewers_and_backups_can_be_restored() {
+    let s = server();
+    let token = s.admin().await;
+    s.write("Film.mkv", b"film");
+    let library = s.library(&token, s.media.path()).await;
+    s.scan(&token, library).await;
+    let item = s.items(&token).await[0]["id"].as_i64().unwrap();
+
+    let dashboard = || async { s.call("GET", "/api/dashboard", &token, Value::Null).await };
+    let (status, now) = dashboard().await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(now["now_playing"], json!([]));
+    assert_eq!(now["libraries"][0]["items"], 1);
+
+    let play = json!({"start_ms": 0, "convert": false});
+    s.call("POST", &format!("/api/items/{item}/play"), &token, play)
+        .await;
+    let progress = json!({"position_ms": 5000, "watched": false, "duration_ms": 60000});
+    s.call(
+        "PUT",
+        &format!("/api/items/{item}/progress"),
+        &token,
+        progress,
+    )
+    .await;
+    let (_, now) = dashboard().await;
+    assert_eq!(now["now_playing"][0]["who"], "admin", "{now}");
+    assert_eq!(now["now_playing"][0]["position_ms"], 5000);
+    s.call("DELETE", "/api/watching", &token, Value::Null).await;
+    assert_eq!(dashboard().await.1["now_playing"], json!([]));
+
+    // A copy, fetched once through its own address.
+    let (status, _) = s.call("POST", "/api/backups", &token, Value::Null).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (_, now) = dashboard().await;
+    let name = now["backups"][0]["name"].as_str().unwrap().to_owned();
+    let url = format!("/api/backups/{name}/download");
+    let (_, ticket) = s.call("POST", &url, &token, Value::Null).await;
+    let address = ticket["url"].as_str().unwrap();
+    let (status, bytes) = s.range(address, "bytes=0-").await;
+    assert_eq!(status, StatusCode::PARTIAL_CONTENT);
+    assert!(bytes.starts_with(b"SQLite format 3"));
+    assert_eq!(s.range(address, "bytes=0-").await.0, StatusCode::NOT_FOUND);
+    for bad in ["..%2Ft.db", "fenrir-auto-1.db"] {
+        let url = format!("/api/backups/{bad}/download");
+        let (status, _) = s.call("POST", &url, &token, Value::Null).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{bad}");
+    }
+
+    // Restoring: something changed after the copy is gone again afterwards.
+    let sam = json!({"username": "sam", "password": "correct horse", "library_ids": []});
+    let (status, _) = s.call("POST", "/api/users", &token, sam).await;
+    assert!(status.is_success());
+    let url = format!("/api/backups/{name}/restore");
+    let (status, _) = s.call("POST", &url, &token, Value::Null).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(dashboard().await.1["restore_waiting"], true);
+
+    let data = s.app.data_dir();
+    // The test's database has its own name; stand in for a stopped server.
+    let elsewhere = tempfile::tempdir().unwrap();
+    fs::copy(data.join("restore.db"), elsewhere.path().join("restore.db")).unwrap();
+    s.app
+        .db()
+        .execute(
+            "VACUUM INTO ?1",
+            [elsewhere.path().join("fenrir.db").to_str().unwrap()],
+        )
+        .unwrap();
+    crate::dashboard::apply_restore(elsewhere.path());
+    let restored = db::open(&elsewhere.path().join("fenrir.db")).unwrap();
+    let count = |sql: &str| restored.query_row(sql, [], |r| r.get::<_, i64>(0)).unwrap();
+    assert_eq!(count("SELECT COUNT(*) FROM users"), 1);
+    assert_eq!(count("SELECT COUNT(*) FROM sessions"), 0);
+    assert!(!elsewhere.path().join("restore.db").exists());
+    let saved = fs::read_dir(elsewhere.path().join("backups")).unwrap();
+    assert_eq!(saved.count(), 1);
+
+    // An upgrade keeps a copy of the old layout first.
+    restored.execute_batch("PRAGMA user_version = 3").unwrap();
+    crate::dashboard::before_update(elsewhere.path());
+    let saved = fs::read_dir(elsewhere.path().join("backups")).unwrap();
+    assert_eq!(saved.count(), 2);
+
+    // Something that is not a database is set aside and nothing changes.
+    fs::write(elsewhere.path().join("restore.db"), b"not a database").unwrap();
+    crate::dashboard::apply_restore(elsewhere.path());
+    assert!(elsewhere.path().join("restore.rejected.db").exists());
+    assert_eq!(count("SELECT COUNT(*) FROM users"), 1);
+}
+
 /// Stands in for TMDB, answering only with the names used below.
 async fn fake_tmdb() -> String {
     use axum::extract::{Query, Request};

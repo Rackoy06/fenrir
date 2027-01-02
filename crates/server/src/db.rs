@@ -254,7 +254,16 @@ CREATE TABLE segment_done (
 ALTER TABLE user_prefs ADD COLUMN skip_intro TEXT NOT NULL DEFAULT 'ask';
 ALTER TABLE user_prefs ADD COLUMN skip_credits TEXT NOT NULL DEFAULT 'ask';
 "#,
+    // A replaced file of the same size still has to be listened to again.
+    r#"
+ALTER TABLE segment_done ADD COLUMN mtime INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
+
+/// How many changes of layout this version knows.
+pub fn versions() -> usize {
+    MIGRATIONS.len()
+}
 
 pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     migrate(Connection::open(path)?)

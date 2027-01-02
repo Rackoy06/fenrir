@@ -311,6 +311,7 @@ pub fn Player(
     };
     let shut = move || async move {
         save().await;
+        let _ = api().stopped_watching().await;
         document::eval("window.fenrirStyled?.stop();");
         if let Some(conversion) = info().and_then(|i| i.converted) {
             document::eval(
@@ -415,6 +416,9 @@ pub fn Player(
                 && let Some(part) = part_at(&found, now.at)
                 && wanted.skips(part.kind) == Skip::Automatic
                 && !skipped.peek().contains(&part.kind)
+                // Going on to the next episode waits until there is one to go to.
+                && (following.peek().is_some()
+                    || !part.runs_to_the_end((now.total(&found) * 1000.0) as i64))
             {
                 skipped.write().push(part.kind);
                 past(part).await;

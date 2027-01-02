@@ -37,6 +37,11 @@ pub struct App {
     busy: Mutex<Vec<i64>>,
     /// Argon2 is deliberately expensive, so only a few may run at once.
     hashing: Arc<tokio::sync::Semaphore>,
+    /// What each signed-in device is playing, by session.
+    playing: Mutex<HashMap<String, crate::dashboard::Playing>>,
+    /// Short-lived addresses for fetching a backup.
+    pub(crate) downloads: Mutex<HashMap<String, (String, Instant)>>,
+    pub(crate) started: Instant,
     /// Conversions in progress, by their unguessable id.
     conversions: Mutex<HashMap<String, play::Conversion>>,
     /// Viewers whose conversion is still starting; they count against the limit.
@@ -79,6 +84,9 @@ impl App {
             tickets: Default::default(),
             scanning: Default::default(),
             busy: Default::default(),
+            playing: Default::default(),
+            downloads: Default::default(),
+            started: Instant::now(),
             conversions: Default::default(),
             starting: Default::default(),
             looking_ahead: tokio::sync::Semaphore::new(1),
@@ -114,11 +122,19 @@ impl App {
             .unwrap_or(false)
     }
 
-    /// Whether anyone is being sent a converted stream just now.
-    pub(crate) fn converting(&self) -> bool {
-        self.conversions()
-            .values()
-            .any(|c| c.used.elapsed() < Duration::from_secs(120))
+    /// Whether anyone is watching just now, however the file reaches them.
+    pub(crate) fn watching(&self) -> bool {
+        let lately = Duration::from_secs(120);
+        !self
+            .starting
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .is_empty()
+            || self.playing().values().any(|p| p.seen.elapsed() < lately)
+            || self
+                .conversions()
+                .values()
+                .any(|c| c.used.elapsed() < lately)
     }
 
     fn conversions(&self) -> MutexGuard<'_, HashMap<String, play::Conversion>> {
@@ -214,6 +230,17 @@ impl App {
         if let Some(at) = busy.iter().position(|id| *id == library) {
             busy.swap_remove(at);
         }
+    }
+
+    pub(crate) fn playing(&self) -> MutexGuard<'_, HashMap<String, crate::dashboard::Playing>> {
+        self.playing.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Where the database and everything else of the server's is kept.
+    pub(crate) fn data_dir(&self) -> PathBuf {
+        self.artwork_dir
+            .parent()
+            .map_or_else(|| ".".into(), PathBuf::from)
     }
 
     pub(crate) fn db(&self) -> MutexGuard<'_, Connection> {
@@ -368,6 +395,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .merge(metadata::routes())
         .merge(shoko::routes())
         .merge(crate::accounts::routes())
+        .merge(crate::dashboard::routes())
         .merge(crate::segments::routes())
         .with_state(app);
     let router = match web_dir {
@@ -1455,6 +1483,19 @@ async fn set_progress(
         ],
     )?;
     tx.commit()?;
+    drop(db);
+    if let Some(playing) = app.playing().get_mut(&user.session)
+        && playing.item_id == id
+    {
+        playing.seen = Instant::now();
+        // Finishing resets the saved place, not where the viewer is.
+        if body.position_ms > 0 {
+            playing.position_ms = body.position_ms;
+        }
+        if body.duration_ms > 0 {
+            playing.duration_ms = body.duration_ms;
+        }
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -1714,7 +1755,21 @@ async fn start_playing(
         subtitle_url: ticket.replacen("/api/stream/", "/api/subtitles/", 1),
         fonts,
     };
+    let began_watching = |how: &str| {
+        app.playing().insert(
+            user.session.clone(),
+            crate::dashboard::Playing {
+                user_id: user.id,
+                item_id: id,
+                how: how.into(),
+                position_ms: body.start_ms.max(0),
+                duration_ms,
+                seen: Instant::now(),
+            },
+        );
+    };
     if !converting {
+        began_watching(&listing.how);
         eprintln!("play: {what}; sent as it is; examined in {examined:.1}s");
         return Ok(Json(listing));
     }
@@ -1783,6 +1838,7 @@ async fn start_playing(
         Some(e) => format!("Converting the picture and sound using {}.", e.name()),
         None => "Converting the sound only; the picture is untouched.".into(),
     };
+    began_watching(&how);
     Ok(Json(PlayInfo {
         how,
         url: format!("/api/hls/{token}/index.m3u8"),

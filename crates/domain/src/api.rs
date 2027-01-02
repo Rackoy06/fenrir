@@ -334,7 +334,7 @@ pub struct Preferences {
 impl Segment {
     /// Whether nothing of substance follows it.
     pub fn runs_to_the_end(&self, duration_ms: i64) -> bool {
-        duration_ms > 0 && self.end_ms >= duration_ms - 20_000
+        duration_ms > 0 && self.end_ms >= duration_ms - 5_000
     }
 }
 
@@ -559,4 +559,54 @@ pub struct PlayInfo {
 pub struct StreamTicket {
     /// Path relative to the server root.
     pub url: String,
+}
+
+/// Someone playing something now, or just before.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Watching {
+    pub who: String,
+    pub device: String,
+    pub title: String,
+    pub show: Option<String>,
+    /// What the server is doing to the file, and why.
+    pub how: String,
+    pub position_ms: i64,
+    pub duration_ms: i64,
+    /// Since the device was last heard from.
+    pub idle_seconds: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LibrarySize {
+    pub name: String,
+    pub items: i64,
+    pub bytes: i64,
+    /// Being scanned or having its details fetched.
+    pub busy: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Backup {
+    pub name: String,
+    pub bytes: i64,
+    pub age_seconds: i64,
+    /// Made by the daily run.
+    pub automatic: bool,
+}
+
+/// The server, for its administrator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Dashboard {
+    pub version: String,
+    pub uptime_seconds: i64,
+    pub now_playing: Vec<Watching>,
+    pub libraries: Vec<LibrarySize>,
+    /// Episodes listened to for intros, out of how many there are.
+    pub listened: i64,
+    pub to_listen: i64,
+    /// Why the last metadata fetch stopped short.
+    pub problem: Option<String>,
+    pub backups: Vec<Backup>,
+    /// A copy is waiting to be restored at the next start.
+    pub restore_waiting: bool,
 }

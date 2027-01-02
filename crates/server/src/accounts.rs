@@ -181,7 +181,8 @@ async fn change_password(
     // Only if neither the password nor this sign-in was taken away meanwhile.
     let changed = tx.execute(
         "UPDATE users SET password_hash = ?2 WHERE id = ?1 AND password_hash = ?3
-             AND EXISTS (SELECT 1 FROM sessions WHERE token_hash = ?4 AND user_id = ?1)",
+             AND EXISTS (SELECT 1 FROM sessions
+                 WHERE token_hash = ?4 AND user_id = ?1 AND expires_at > unixepoch())",
         params![user.id, password_hash, stored, user.session],
     )?;
     if changed == 0 {

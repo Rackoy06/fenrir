@@ -5,6 +5,7 @@ mod accounts;
 mod api;
 mod brand;
 mod credit;
+mod dashboard;
 mod grid;
 mod icons;
 mod page;
@@ -59,6 +60,7 @@ enum View {
     All,
     Library(i64),
     Settings,
+    Dashboard,
 }
 
 #[cfg(not(feature = "desktop"))]
@@ -454,7 +456,7 @@ fn Home(
                         // Results must not take the cursor out of the box.
                         last_focus.set(page::NO_TILE);
                         tab.set(Tab::All);
-                        if view() == View::Settings {
+                        if matches!(view(), View::Settings | View::Dashboard) {
                             open(View::All);
                         }
                         search.set(e.value());
@@ -477,6 +479,9 @@ fn Home(
                     }
                     button { class: "settings-link", "aria-current": page_of(View::Settings), onclick: move |_| open(View::Settings), Svg { icon: Icon::Settings } "Settings" }
                 }
+                if is_admin {
+                    button { class: "sign-out dashboard-link", "aria-current": page_of(View::Dashboard), onclick: move |_| open(View::Dashboard), Svg { icon: Icon::Gauge } "Dashboard" }
+                }
                 button {
                     class: "sign-out",
                     onclick: move |_| async move {
@@ -489,7 +494,9 @@ fn Home(
                 }
             }
             section {
-                if current == View::Settings {
+                if current == View::Dashboard {
+                    dashboard::Dashboard { api: api_signal() }
+                } else if current == View::Settings {
                     settings::Settings {
                         api: api_signal(),
                         is_admin,

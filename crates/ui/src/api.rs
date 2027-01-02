@@ -202,6 +202,42 @@ impl Api {
         self.change(Method::PUT, path, Some(choices)).await
     }
 
+    pub async fn dashboard(&self) -> Result<Dashboard, String> {
+        self.json(Method::GET, "/api/dashboard", None::<&()>).await
+    }
+
+    /// Says the player has been closed.
+    pub async fn stopped_watching(&self) -> Result<(), String> {
+        let path = "/api/watching".into();
+        self.change(Method::DELETE, path, None::<&()>).await
+    }
+
+    pub async fn back_up(&self) -> Result<(), String> {
+        let path = "/api/backups".into();
+        self.change(Method::POST, path, None::<&()>).await
+    }
+
+    /// A short-lived address the browser can fetch a backup from.
+    pub async fn backup_address(&self, name: &str) -> Result<String, String> {
+        let path = format!("/api/backups/{name}/download");
+        let found: StreamTicket = self.json(Method::POST, &path, None::<&()>).await?;
+        Ok(format!(
+            "{}{}",
+            self.server.trim_end_matches('/'),
+            found.url
+        ))
+    }
+
+    pub async fn restore(&self, name: &str) -> Result<(), String> {
+        let path = format!("/api/backups/{name}/restore");
+        self.change(Method::POST, path, None::<&()>).await
+    }
+
+    pub async fn cancel_restore(&self) -> Result<(), String> {
+        let path = "/api/restore".into();
+        self.change(Method::DELETE, path, None::<&()>).await
+    }
+
     pub async fn segments(&self, item: i64) -> Result<Vec<Segment>, String> {
         let path = format!("/api/items/{item}/segments");
         self.json(Method::GET, &path, None::<&()>).await
