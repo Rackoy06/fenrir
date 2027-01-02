@@ -19,6 +19,8 @@ pub const IDLE: Duration = Duration::from_secs(3600);
 pub struct Probe {
     pub duration_ms: i64,
     pub video: Option<String>,
+    pub width: i64,
+    pub height: i64,
     /// More than eight bits a colour, which many devices cannot decode.
     pub deep: bool,
     /// Brighter than an ordinary screen: HDR10 or HLG.
@@ -90,6 +92,29 @@ impl Probe {
         plays.is_some_and(|list| !list.iter().any(|p| p == wanted))
     }
 
+    /// The picture in words, such as `1080p HEVC HDR`.
+    pub fn picture(&self) -> String {
+        let Some(codec) = self.video.as_deref() else {
+            return String::new();
+        };
+        // By width too: a wide film is shorter than its class.
+        let size = match (self.width, self.height) {
+            (w, h) if w >= 3200 || h >= 1800 => "4K",
+            (w, h) if w >= 1800 || h >= 1000 => "1080p",
+            (w, h) if w >= 1200 || h >= 700 => "720p",
+            _ => "SD",
+        };
+        let codec = match codec {
+            "h264" => "H.264".to_owned(),
+            "hevc" => "HEVC".to_owned(),
+            "av1" => "AV1".to_owned(),
+            "mpeg2video" => "MPEG-2".to_owned(),
+            other => other.to_uppercase(),
+        };
+        let hdr = if self.hdr { " HDR" } else { "" };
+        format!("{size} {codec}{hdr}")
+    }
+
     pub fn audio_needs_converting(&self) -> bool {
         self.audio
             .as_deref()
@@ -157,6 +182,8 @@ fn parse(json: &[u8]) -> Option<Probe> {
             .collect(),
         duration_ms: (seconds * 1000.0) as i64,
         video: video.and_then(name),
+        width: video.and_then(|s| s["width"].as_i64()).unwrap_or(0),
+        height: video.and_then(|s| s["height"].as_i64()).unwrap_or(0),
         deep: video
             .and_then(|s| s["pix_fmt"].as_str())
             .is_some_and(|f| f.contains("p10") || f.contains("p12")),
@@ -175,7 +202,7 @@ pub async fn probe(path: &Path) -> Option<Probe> {
         .args(["-v", "error", "-protocol_whitelist", "file"])
         .args([
             "-show_entries",
-            "format=duration:stream=codec_type,codec_name,channels,pix_fmt,color_transfer:stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,attached_pic",
+            "format=duration:stream=codec_type,codec_name,channels,pix_fmt,color_transfer,width,height:stream_tags=language,title,filename,mimetype:stream_disposition=default,forced,attached_pic",
         ])
         .args(["-of", "json"])
         .arg(path)

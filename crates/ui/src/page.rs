@@ -335,13 +335,18 @@ pub fn Info(
                 if !found.overview.is_empty() {
                     p { class: "overview", "{found.overview}" }
                 }
+                if let Some(id) = target().item {
+                    FileFacts { api: api(), item: id }
+                }
             }
         }
+        if let Some(item) = item().filter(|i| i.season.is_some()) {
+            SameSeason { api: api(), item, nav }
+        }
         if !found.cast.is_empty() {
-            h3 { "Cast" }
-            ul { class: "cast",
+            Row { id: "cast", title: "Cast",
                 for person in found.cast.clone() {
-                    li {
+                    div { class: "person",
                         if let Some(photo) = &person.photo {
                             img { src: api().artwork(photo), alt: "", loading: "lazy" }
                         } else {
@@ -350,6 +355,122 @@ pub fn Info(
                         strong { "{person.name}" }
                         small { "{person.role}" }
                     }
+                }
+            }
+        }
+    }
+}
+
+/// A titled row that scrolls sideways, with an arrow each way.
+#[component]
+fn Row(id: &'static str, title: String, children: Element) -> Element {
+    let scroll = move |way: i8| {
+        document::eval(&format!(
+            "const s = document.getElementById('row-{id}');
+             s.scrollBy({{ left: {way} * s.clientWidth * 0.8, behavior: 'smooth' }});"
+        ));
+    };
+    rsx! {
+        div { class: "shelf-head row-head",
+            h3 { "{title}" }
+            button { class: "quiet icon-only scroll", "aria-label": "Scroll {title} back", onclick: move |_| scroll(-1), Svg { icon: Icon::Left } }
+            button { class: "quiet icon-only scroll", "aria-label": "Scroll {title} on", onclick: move |_| scroll(1), Svg { icon: Icon::Right } }
+        }
+        div { id: "row-{id}", class: "strip", {children} }
+    }
+}
+
+/// The other episodes of the season an episode is in.
+#[component]
+fn SameSeason(api: Api, item: Item, nav: Nav) -> Element {
+    let api = use_signal(|| api);
+    let item = use_signal(|| item);
+    let found = use_resource(move || async move {
+        let item = item();
+        let series = item.series.as_deref()?;
+        let server = api();
+        let all = server.items(Some(item.library_id), "title", false, Some(series));
+        let mut all = all.await.ok()?.items;
+        all.retain(|e| e.season == item.season && e.id != item.id);
+        Some(all)
+    });
+    let list = found.read().clone().flatten().unwrap_or_default();
+    if list.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        Row { id: "season", title: "More from this season",
+            for episode in list {
+                div { key: "{episode.id}", class: "cell episode",
+                    button {
+                        class: "card",
+                        onclick: {
+                            let episode = episode.clone();
+                            move |_| nav.open(episode.clone())
+                        },
+                        span { class: "poster",
+                            if let Some(poster) = &episode.poster {
+                                img { src: api().artwork(poster), alt: "", loading: "lazy" }
+                            } else {
+                                span { class: "stand-in", "{episode.title}" }
+                            }
+                            if episode.watched {
+                                span { class: "badge tick", role: "img", "aria-label": "Watched", Svg { icon: Icon::Check } }
+                            }
+                        }
+                        span { class: "caption",
+                            strong { "{episode.title}" }
+                            if let Some(number) = episode.episode { small { "Episode {number}" } }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Length, picture, sound and size, read from the file itself.
+#[component]
+fn FileFacts(api: Api, item: i64) -> Element {
+    let api = use_signal(|| api);
+    let found = use_resource(move || async move { api().file_info(item).await.ok() });
+    let Some(Some(file)) = found.read().clone() else {
+        return rsx! {};
+    };
+    let list = |tracks: &[Track]| {
+        let mut names: Vec<String> = tracks.iter().map(crate::player::track_label).collect();
+        names.dedup();
+        names.join(", ")
+    };
+    let minutes = (file.duration_ms + 30_000) / 60_000;
+    let length = match minutes / 60 {
+        0 => format!("{minutes} min"),
+        hours => format!("{hours} h {} min", minutes % 60),
+    };
+    let size = match file.size as f64 / 1e9 {
+        big if big >= 1.0 => format!("{big:.1} GB"),
+        _ => format!("{} MB", file.size / 1_000_000),
+    };
+    let rows = [
+        (
+            "Length",
+            if file.duration_ms > 0 {
+                length
+            } else {
+                String::new()
+            },
+        ),
+        ("Video", file.video.clone()),
+        ("Audio", list(&file.audio)),
+        ("Subtitles", list(&file.subtitles)),
+        ("Size", if file.size > 0 { size } else { String::new() }),
+    ];
+    rsx! {
+        dl { class: "file-facts",
+            for (name, value) in rows.into_iter().filter(|r| !r.1.is_empty()) {
+                div { key: "{name}",
+                    dt { "{name}" }
+                    dd { "{value}" }
                 }
             }
         }
@@ -370,8 +491,7 @@ pub fn Similar(api: Api, target: Target, nav: Nav) -> Element {
         return rsx! {};
     }
     rsx! {
-        h3 { "Recommended" }
-        div { class: "strip",
+        Row { id: "recommended", title: "Recommended",
             for item in list {
                 div { key: "{item.library_id}-{item.id}", class: "cell",
                     button {

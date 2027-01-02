@@ -11,7 +11,7 @@ use std::time::Duration;
 const BUILT_IN_KEY: Option<&str> = option_env!("FENRIR_TVDB_KEY");
 const API: &str = "https://api4.thetvdb.com/v4";
 const IMAGES: &str = "https://artworks.thetvdb.com/";
-const CAST: usize = 20;
+const CAST: usize = 200;
 /// Far more pages of episodes than any series has.
 const PAGES: u32 = 10;
 

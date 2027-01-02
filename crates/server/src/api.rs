@@ -335,6 +335,7 @@ pub fn router(app: Shared, web_dir: Option<PathBuf>) -> Router {
         .route("/api/collections", get(collections))
         .route("/api/series", get(series))
         .route("/api/items/{id}/progress", put(set_progress))
+        .route("/api/items/{id}/file", get(file_info))
         .route("/api/items/{id}/ticket", post(ticket))
         .route("/api/stream/{ticket}", get(stream))
         .route("/api/items/{id}/play", post(start_playing))
@@ -1312,6 +1313,26 @@ async fn series(State(app): State<Shared>, user: User) -> Reply<Json<Vec<SeriesC
         })?
         .collect::<Result<_, _>>()?;
     Ok(Json(rows))
+}
+
+/// What is in the file, for its page. Reading it also gets Play ready.
+async fn file_info(
+    State(app): State<Shared>,
+    user: User,
+    UrlPath(id): UrlPath<i64>,
+) -> Reply<Json<FileInfo>> {
+    let path = media_path(&app, &user.session, id).await?;
+    let size = tokio::fs::metadata(&path)
+        .await
+        .map_or(0, |m| m.len() as i64);
+    let probe = app.probe(&path).await.unwrap_or_default();
+    Ok(Json(FileInfo {
+        duration_ms: probe.duration_ms,
+        size,
+        video: probe.picture(),
+        audio: probe.audio_tracks,
+        subtitles: probe.subtitle_tracks,
+    }))
 }
 
 async fn set_progress(

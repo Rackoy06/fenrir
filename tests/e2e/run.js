@@ -98,10 +98,15 @@ async function metadata(page) {
   await page.getByText("★ 7.8").waitFor();
   await page.getByText("Ann Example").waitFor();
   ok("details: the show has a description, rating and cast", true);
+  ok("details: the cast row has arrows", (await page.getByRole("button", { name: "Scroll Cast on" }).count()) === 1);
   await page.screenshot({ path: `${shots}/web-show.png` });
 
   await page.locator(".tile", { hasText: "Episode 3" }).locator("strong").click();
   await page.getByText("The third episode.").waitFor();
+  await page.getByRole("heading", { name: "More from this season" }).waitFor();
+  await page.locator(".file-facts").getByText("Video").waitFor();
+  ok("details: an episode's page has its file's facts and the rest of the season", true);
+  await page.screenshot({ path: `${shots}/web-episode.png` });
   await page.getByRole("button", { name: "Mark watched" }).click();
   await page.getByRole("button", { name: "Mark unwatched" }).waitFor();
   await page.getByRole("button", { name: "More options" }).click();
@@ -110,10 +115,10 @@ async function metadata(page) {
   await page.getByRole("button", { name: "Save" }).click();
   await page.getByRole("heading", { name: "Finale" }).waitFor();
   ok("details: an episode can be renamed", true);
-  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.locator(".tile", { hasText: "Finale" }).locator(".tick").waitFor();
   ok("details: a watched episode has a tick", true);
-  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
   await tilesReady(page);
 
   // Pointing at a poster offers Play in its middle, and a menu that leads to editing.
@@ -129,7 +134,7 @@ async function metadata(page) {
   await page.getByRole("menuitem", { name: "Edit details" }).click();
   await page.getByLabel("Title").waitFor();
   ok("posters: the menu goes straight to editing", true);
-  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
   await tilesReady(page);
 
   await page.getByRole("button", { name: "Library options" }).click();
@@ -374,7 +379,7 @@ async function browser_(browser) {
   await metadata(page);
   await browseAndPlay(page, "web");
 
-  await page.getByRole("button", { name: "Back" }).click();
+  await page.getByRole("button", { name: "Back", exact: true }).click();
   await page.locator(".tile", { hasText: "Colour Bars" }).waitFor();
   const titles = () => page.locator(".tile strong").allTextContents();
   await page.getByLabel("Sort by").selectOption("title_desc");

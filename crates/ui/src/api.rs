@@ -150,6 +150,11 @@ impl Api {
         Ok(at.and_then(|at| episodes.into_iter().nth(at + 1)))
     }
 
+    pub async fn file_info(&self, item: i64) -> Result<FileInfo, String> {
+        let path = format!("/api/items/{item}/file");
+        self.json(Method::GET, &path, None::<&()>).await
+    }
+
     pub async fn continue_watching(&self) -> Result<Vec<Item>, String> {
         self.json(Method::GET, "/api/continue", None::<&()>).await
     }

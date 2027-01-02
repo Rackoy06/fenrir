@@ -19,13 +19,16 @@
   Picture subtitles (PGS, DVD) and subtitles in a separate folder are not
   offered.
 - Styled (ASS) subtitles keep their look in web browsers only. They show as
-  plain text in the Windows client, on iPhone, and if the video itself rather
-  than Fenrir's **Full screen** button goes full screen. A font that is not
+  plain text in the Windows client and on iPhone, whose full screen shows the
+  video with Apple's own controls. A font that is not
   inside the file is replaced, and Japanese or Chinese text then may not show. Turning them on reads the whole file, so a large film takes a while
   the first time, and they are read again after a server restart.
-- A conversion starts ten seconds before the resume point and its timeline grows as
-  it goes. It uses disk space up to about the size of the film, in
+- A conversion starts ten seconds before the resume point. Skipping beyond what
+  has been converted starts it again from there. It uses disk space up to about the size of the film, in
   `/config/transcode`, until you leave the player.
+- No intro or credit skipping, and no picture previews on the timeline.
+- Season posters and casts longer than twenty appear after **Update all
+  details**. Shoko seasons use the show's poster.
 - Native playback engines (libmpv, Media3, AVPlayer) not started.
 - No filesystem-triggered scans.
 - Without Shoko, anime is matched on TMDB like other TV, which is often wrong

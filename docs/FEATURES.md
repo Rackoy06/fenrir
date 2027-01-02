@@ -24,6 +24,9 @@ in its target setting. Anything not listed is not started.
 | Remove from Continue watching / mark unwatched; menus stay on screen | Browser tested |
 | TheTVDB for shows TMDB does not have (needs a key) | Tested against a stand-in; not yet against TheTVDB itself |
 | Player with its own controls: whole-film timeline, skip 10s/30s, audio, subtitles, speed, next episode with countdown | Browser tested; not on a phone, TV or Apple device |
+| Compact or expanded series view; expanded glides to the season being watched | Browser tested; the glide not checked by a test |
+| Progress bars on part-watched posters; optional smooth switching | Browser tested in part |
+| Film and episode pages: file facts, rest of the season, full cast and recommendations in scrolling rows | Browser tested |
 | Search by film or show name across libraries; lists of any length | Verified (API and end-to-end tests); more than 500 items not tried |
 | Plex-style layout, consistent controls and plain wording | Verified in Chromium and the Windows client; no TV, phone or Apple device yet |
 | Watched tick and unwatched-episode count on posters | Verified (end-to-end) |

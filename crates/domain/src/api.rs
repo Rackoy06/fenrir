@@ -234,6 +234,17 @@ pub struct DetailsEdit {
     pub overview: String,
 }
 
+/// What is in a film or episode's file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct FileInfo {
+    pub duration_ms: i64,
+    pub size: i64,
+    /// Such as `1080p HEVC HDR`.
+    pub video: String,
+    pub audio: Vec<Track>,
+    pub subtitles: Vec<Track>,
+}
+
 /// A search result offered as a match.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Match {

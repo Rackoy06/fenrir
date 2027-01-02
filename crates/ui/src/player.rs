@@ -161,7 +161,7 @@ return Object.entries({
 "#;
 
 /// A track in words: its language, and its name if it has one.
-fn track_label(track: &Track) -> String {
+pub fn track_label(track: &Track) -> String {
     let language = match track.language.as_str() {
         "eng" | "en" => "English",
         "jpn" | "ja" => "Japanese",

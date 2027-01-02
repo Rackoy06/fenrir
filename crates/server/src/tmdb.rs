@@ -54,8 +54,8 @@ pub struct Found {
     pub collection: Option<(String, Option<String>)>,
 }
 
-/// How many of the cast are kept.
-const CAST: usize = 20;
+/// A limit only against nonsense: the whole cast is kept.
+const CAST: usize = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Kind {

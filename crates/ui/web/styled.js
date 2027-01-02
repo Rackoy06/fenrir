@@ -55,6 +55,10 @@
                     onReady: () => { if (wanted === url) { ready = true; update(); } },
                     onError: () => { stop(); plain(video, 'showing'); },
                 });
+                // Its own delayed resize can run after it has been put away,
+                // and would then complain that there is nothing to size.
+                const instance = drawing, resize = instance.resize;
+                instance.resize = (...size) => { if (instance.video) resize(...size); };
             } catch {
                 plain(video, 'showing');
             }

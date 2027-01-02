@@ -986,7 +986,7 @@ async fn choose(
 }
 
 /// How many recommendations are shown.
-const SIMILAR: usize = 12;
+const SIMILAR: usize = 24;
 
 /// Something in the library that might be recommended.
 struct Candidate {
